@@ -104,23 +104,13 @@ func (c *Controller) syncPayloadPhase(key string) error {
 }
 
 func payloadPhase(payload *releasepayloadv1alpha1.ReleasePayload) string {
-	if condition, found := payloadCondition(payload, releasepayloadv1alpha1.ConditionPayloadFailed); found && condition.Status == metav1.ConditionTrue {
-		return releasecontroller.ReleasePhaseFailed
-	}
-	if payload.Status.ReleaseCreationJobResult.Status != releasepayloadv1alpha1.ReleaseCreationJobSuccess {
+	phase := releasecontroller.GetReleasePhase(payload)
+	switch phase {
+	case releasecontroller.ReleasePhaseAccepted,
+		releasecontroller.ReleasePhaseRejected,
+		releasecontroller.ReleasePhaseFailed:
+		return phase
+	default:
 		return ""
 	}
-	for _, condition := range payload.Status.Conditions {
-		switch condition.Type {
-		case releasepayloadv1alpha1.ConditionPayloadAccepted:
-			if condition.Status == metav1.ConditionTrue {
-				return releasecontroller.ReleasePhaseAccepted
-			}
-		case releasepayloadv1alpha1.ConditionPayloadRejected:
-			if condition.Status == metav1.ConditionTrue {
-				return releasecontroller.ReleasePhaseRejected
-			}
-		}
-	}
-	return ""
 }

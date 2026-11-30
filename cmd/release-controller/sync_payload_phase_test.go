@@ -305,7 +305,7 @@ func TestSyncPayloadPhaseHonorsLimitSources(t *testing.T) {
 	}
 }
 
-func TestSyncPayloadPhaseMarksFailedPayloads(t *testing.T) {
+func TestSyncPayloadPhaseUsesTerminalConditionWhenCreationFailed(t *testing.T) {
 	payload := &v1alpha1.ReleasePayload{
 		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
 		Spec: v1alpha1.ReleasePayloadSpec{
@@ -316,9 +316,11 @@ func TestSyncPayloadPhaseMarksFailedPayloads(t *testing.T) {
 			},
 		},
 		Status: v1alpha1.ReleasePayloadStatus{
+			ReleaseCreationJobResult: v1alpha1.ReleaseCreationJobResult{
+				Status: v1alpha1.ReleaseCreationJobFailed,
+			},
 			Conditions: []metav1.Condition{
 				condition(v1alpha1.ConditionPayloadFailed, metav1.ConditionTrue),
-				condition(v1alpha1.ConditionPayloadRejected, metav1.ConditionTrue),
 			},
 		},
 	}
