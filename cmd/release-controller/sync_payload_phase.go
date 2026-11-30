@@ -78,12 +78,6 @@ func (c *Controller) syncPayloadPhase(key string) error {
 	if tag == nil {
 		return nil
 	}
-	if c.onlySources.Len() > 0 {
-		source, ok := queueKeyFor(tag.Annotations[releasecontroller.ReleaseAnnotationSource])
-		if !ok || !c.onlySources.Has(source.name) {
-			return nil
-		}
-	}
 	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
 		return nil
 	}

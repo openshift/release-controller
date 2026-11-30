@@ -587,7 +587,6 @@ func (o *options) Run() error {
 
 		// read the graph
 		go releasecontroller.SyncGraphToSecret(graph, false, releasesClient.CoreV1().Secrets(releaseNamespace), releaseNamespace, "release-upgrade-graph", stopCh)
-		go c.RunPayloadPhaseSync(stopCh)
 
 		c.RunSync(3, stopCh)
 		return nil

@@ -13,7 +13,6 @@ import (
 	payloadlisters "github.com/openshift/release-controller/pkg/client/listers/release/v1alpha1"
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
@@ -213,95 +212,6 @@ func TestAddReleasePayloadNamespaceReconcilesExistingTerminalPayloads(t *testing
 		return controller.payloadPhaseQueue.Len() == 1, nil
 	}); err != nil {
 		t.Fatalf("expected one payload to be queued: %v", err)
-	}
-}
-
-func TestSyncPayloadPhaseHonorsLimitSources(t *testing.T) {
-	tests := []struct {
-		name      string
-		source    string
-		wantPhase string
-	}{
-		{
-			name:      "allowed source updates phase",
-			source:    "ocp/allowed",
-			wantPhase: releasecontroller.ReleasePhaseAccepted,
-		},
-		{
-			name:      "excluded source is ignored",
-			source:    "ocp/excluded",
-			wantPhase: releasecontroller.ReleasePhaseReady,
-		},
-		{
-			name:      "missing source is ignored",
-			wantPhase: releasecontroller.ReleasePhaseReady,
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			payload := &v1alpha1.ReleasePayload{
-				ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
-				Spec: v1alpha1.ReleasePayloadSpec{
-					PayloadCoordinates: v1alpha1.PayloadCoordinates{
-						Namespace:          "ocp",
-						ImagestreamName:    "release",
-						ImagestreamTagName: "4.13.0",
-					},
-				},
-				Status: v1alpha1.ReleasePayloadStatus{
-					ReleaseCreationJobResult: v1alpha1.ReleaseCreationJobResult{
-						Status: v1alpha1.ReleaseCreationJobSuccess,
-					},
-					Conditions: []metav1.Condition{
-						condition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
-					},
-				},
-			}
-			annotations := map[string]string{
-				releasecontroller.ReleaseAnnotationPhase: releasecontroller.ReleasePhaseReady,
-			}
-			if test.source != "" {
-				annotations[releasecontroller.ReleaseAnnotationSource] = test.source
-			}
-			imageClient := imagefake.NewSimpleClientset(imageStreamWithTag("ocp", "release", "4.13.0", annotations))
-			payloadClient := payloadfake.NewSimpleClientset(payload)
-			payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, time.Second)
-			payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
-
-			controller := &Controller{
-				imageClient: imageClient.ImageV1(),
-				releasePayloadLister: &releasecontroller.MultiReleasePayloadLister{
-					Listers: map[string]payloadlisters.ReleasePayloadNamespaceLister{
-						"ocp": payloadInformer.Lister().ReleasePayloads("ocp"),
-					},
-				},
-				onlySources: sets.New("allowed"),
-			}
-
-			stopCh := make(chan struct{})
-			defer close(stopCh)
-			payloadInformerFactory.Start(stopCh)
-			if !cache.WaitForNamedCacheSync(test.name, stopCh, payloadInformer.Informer().HasSynced) {
-				t.Fatal("failed to wait for payload cache sync")
-			}
-
-			if err := controller.syncPayloadPhase("ocp/4.13.0"); err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			updated, err := imageClient.ImageV1().ImageStreams("ocp").Get(context.TODO(), "release", metav1.GetOptions{})
-			if err != nil {
-				t.Fatalf("unexpected error getting image stream: %v", err)
-			}
-			updatedTag := releasecontroller.FindTagReference(updated, "4.13.0")
-			if updatedTag == nil {
-				t.Fatal("expected image stream tag to exist")
-			}
-			if got := updatedTag.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != test.wantPhase {
-				t.Errorf("expected phase %q, got %q", test.wantPhase, got)
-			}
-		})
 	}
 }
 
