@@ -12,6 +12,8 @@ import (
 	"k8s.io/klog"
 )
 
+const payloadPhaseSyncReason = "ReleaseControllerPhaseAnnotationSync"
+
 func payloadPhaseConditionChanged(oldPayload, currentPayload *releasepayloadv1alpha1.ReleasePayload) bool {
 	for _, conditionType := range []string{
 		releasepayloadv1alpha1.ConditionPayloadAccepted,
@@ -27,11 +29,7 @@ func payloadPhaseConditionChanged(oldPayload, currentPayload *releasepayloadv1al
 func payloadPhaseConditionChangedFor(oldPayload, currentPayload *releasepayloadv1alpha1.ReleasePayload, conditionType string) bool {
 	oldCondition, oldFound := payloadCondition(oldPayload, conditionType)
 	currentCondition, currentFound := payloadCondition(currentPayload, conditionType)
-	if oldCondition.Status != currentCondition.Status || oldFound != currentFound {
-		return true
-	}
-	return currentCondition.Status == metav1.ConditionTrue &&
-		(oldCondition.Reason != currentCondition.Reason || oldCondition.Message != currentCondition.Message)
+	return oldCondition.Status != currentCondition.Status || oldFound != currentFound
 }
 
 func payloadCondition(payload *releasepayloadv1alpha1.ReleasePayload, conditionType string) (metav1.Condition, bool) {
@@ -86,20 +84,15 @@ func (c *Controller) syncPayloadPhase(key string) error {
 		}
 	}
 	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
-		reason, message := payloadPhaseDiagnostics(payload, phase)
-		if tag.Annotations[releasecontroller.ReleaseAnnotationReason] == reason &&
-			tag.Annotations[releasecontroller.ReleaseAnnotationMessage] == message {
-			return nil
-		}
+		return nil
 	}
 
 	if tag.Annotations == nil {
 		tag.Annotations = map[string]string{}
 	}
 	tag.Annotations[releasecontroller.ReleaseAnnotationPhase] = phase
-	reason, message := payloadPhaseDiagnostics(payload, phase)
-	setTagAnnotation(tag.Annotations, releasecontroller.ReleaseAnnotationReason, reason)
-	setTagAnnotation(tag.Annotations, releasecontroller.ReleaseAnnotationMessage, message)
+	tag.Annotations[releasecontroller.ReleaseAnnotationReason] = payloadPhaseSyncReason
+	delete(tag.Annotations, releasecontroller.ReleaseAnnotationMessage)
 
 	klog.V(2).Infof("Marking release payload %s/%s %s on image stream tag %s/%s:%s", namespace, name, phase, coordinates.Namespace, coordinates.ImagestreamName, coordinates.ImagestreamTagName)
 	_, err = c.imageClient.ImageStreams(coordinates.Namespace).Update(context.TODO(), imageStream, metav1.UpdateOptions{})
@@ -107,32 +100,6 @@ func (c *Controller) syncPayloadPhase(key string) error {
 		return nil
 	}
 	return err
-}
-
-func payloadPhaseDiagnostics(payload *releasepayloadv1alpha1.ReleasePayload, phase string) (string, string) {
-	var conditionType string
-	switch phase {
-	case releasecontroller.ReleasePhaseAccepted:
-		conditionType = releasepayloadv1alpha1.ConditionPayloadAccepted
-	case releasecontroller.ReleasePhaseRejected:
-		conditionType = releasepayloadv1alpha1.ConditionPayloadRejected
-	default:
-		return "", ""
-	}
-	for _, condition := range payload.Status.Conditions {
-		if condition.Type == conditionType && condition.Status == metav1.ConditionTrue {
-			return condition.Reason, condition.Message
-		}
-	}
-	return "", ""
-}
-
-func setTagAnnotation(annotations map[string]string, key, value string) {
-	if value != "" {
-		annotations[key] = value
-		return
-	}
-	delete(annotations, key)
 }
 
 func payloadPhase(payload *releasepayloadv1alpha1.ReleasePayload) string {

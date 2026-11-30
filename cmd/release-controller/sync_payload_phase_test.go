@@ -45,7 +45,7 @@ func TestPayloadPhaseConditionChanged(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "terminal condition details change is enqueued",
+			name: "condition details change without status change is ignored",
 			old:  payloadWithCondition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
 			new: &v1alpha1.ReleasePayload{
 				Status: v1alpha1.ReleasePayloadStatus{
@@ -57,7 +57,7 @@ func TestPayloadPhaseConditionChanged(t *testing.T) {
 					}},
 				},
 			},
-			want: true,
+			want: false,
 		},
 	}
 
@@ -350,7 +350,7 @@ func TestSyncPayloadPhasePreservesFailedPayloads(t *testing.T) {
 	}
 }
 
-func TestSyncPayloadPhaseWritesRejectionDiagnostics(t *testing.T) {
+func TestSyncPayloadPhaseUpdateReplacesDiagnostics(t *testing.T) {
 	payload := &v1alpha1.ReleasePayload{
 		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
 		Spec: v1alpha1.ReleasePayloadSpec{
@@ -410,15 +410,15 @@ func TestSyncPayloadPhaseWritesRejectionDiagnostics(t *testing.T) {
 	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] != releasecontroller.ReleasePhaseRejected {
 		t.Errorf("expected phase %q, got %q", releasecontroller.ReleasePhaseRejected, tag.Annotations[releasecontroller.ReleaseAnnotationPhase])
 	}
-	if tag.Annotations[releasecontroller.ReleaseAnnotationReason] != "BlockingJobFailed" {
-		t.Errorf("unexpected rejection reason: %q", tag.Annotations[releasecontroller.ReleaseAnnotationReason])
+	if tag.Annotations[releasecontroller.ReleaseAnnotationReason] != payloadPhaseSyncReason {
+		t.Errorf("unexpected phase sync reason: %q", tag.Annotations[releasecontroller.ReleaseAnnotationReason])
 	}
-	if tag.Annotations[releasecontroller.ReleaseAnnotationMessage] != "release verification step failed" {
-		t.Errorf("unexpected rejection message: %q", tag.Annotations[releasecontroller.ReleaseAnnotationMessage])
+	if _, ok := tag.Annotations[releasecontroller.ReleaseAnnotationMessage]; ok {
+		t.Error("expected phase sync message to be removed")
 	}
 }
 
-func TestSyncPayloadPhaseWritesAcceptedDiagnostics(t *testing.T) {
+func TestSyncPayloadPhasePreservesDiagnosticsWhenPhaseMatches(t *testing.T) {
 	payload := &v1alpha1.ReleasePayload{
 		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
 		Spec: v1alpha1.ReleasePayloadSpec{
@@ -480,15 +480,15 @@ func TestSyncPayloadPhaseWritesAcceptedDiagnostics(t *testing.T) {
 	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] != releasecontroller.ReleasePhaseAccepted {
 		t.Errorf("expected phase %q, got %q", releasecontroller.ReleasePhaseAccepted, tag.Annotations[releasecontroller.ReleaseAnnotationPhase])
 	}
-	if tag.Annotations[releasecontroller.ReleaseAnnotationReason] != "ReleasePayloadManuallyAccepted" {
-		t.Errorf("unexpected accepted reason: %q", tag.Annotations[releasecontroller.ReleaseAnnotationReason])
+	if tag.Annotations[releasecontroller.ReleaseAnnotationReason] != "OldReason" {
+		t.Errorf("unexpected existing reason: %q", tag.Annotations[releasecontroller.ReleaseAnnotationReason])
 	}
-	if tag.Annotations[releasecontroller.ReleaseAnnotationMessage] != "release was manually accepted" {
-		t.Errorf("unexpected accepted message: %q", tag.Annotations[releasecontroller.ReleaseAnnotationMessage])
+	if tag.Annotations[releasecontroller.ReleaseAnnotationMessage] != "old message" {
+		t.Errorf("unexpected existing message: %q", tag.Annotations[releasecontroller.ReleaseAnnotationMessage])
 	}
 }
 
-func TestSyncPayloadPhaseClearsStaleRejectionDiagnostics(t *testing.T) {
+func TestSyncPayloadPhaseClearsDiagnosticsOnPhaseUpdate(t *testing.T) {
 	payload := &v1alpha1.ReleasePayload{
 		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
 		Spec: v1alpha1.ReleasePayloadSpec{
@@ -508,7 +508,7 @@ func TestSyncPayloadPhaseClearsStaleRejectionDiagnostics(t *testing.T) {
 		},
 	}
 	imageClient := imagefake.NewSimpleClientset(imageStreamWithTag("ocp", "release", "4.13.0", map[string]string{
-		releasecontroller.ReleaseAnnotationPhase:   releasecontroller.ReleasePhaseAccepted,
+		releasecontroller.ReleaseAnnotationPhase:   releasecontroller.ReleasePhaseReady,
 		releasecontroller.ReleaseAnnotationReason:  "OldReason",
 		releasecontroller.ReleaseAnnotationMessage: "old message",
 	}))
@@ -544,8 +544,8 @@ func TestSyncPayloadPhaseClearsStaleRejectionDiagnostics(t *testing.T) {
 	if tag == nil {
 		t.Fatal("expected image stream tag to exist")
 	}
-	if _, ok := tag.Annotations[releasecontroller.ReleaseAnnotationReason]; ok {
-		t.Error("expected stale rejection reason to be removed")
+	if tag.Annotations[releasecontroller.ReleaseAnnotationReason] != payloadPhaseSyncReason {
+		t.Errorf("unexpected phase sync reason: %q", tag.Annotations[releasecontroller.ReleaseAnnotationReason])
 	}
 	if _, ok := tag.Annotations[releasecontroller.ReleaseAnnotationMessage]; ok {
 		t.Error("expected stale rejection message to be removed")
