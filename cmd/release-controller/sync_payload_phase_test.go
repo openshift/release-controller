@@ -13,6 +13,7 @@ import (
 	payloadlisters "github.com/openshift/release-controller/pkg/client/listers/release/v1alpha1"
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 )
@@ -190,8 +191,10 @@ func TestAddReleasePayloadNamespaceReconcilesExistingTerminalPayloads(t *testing
 		t.Fatal("failed to wait for payload cache sync")
 	}
 
-	if controller.payloadPhaseQueue.Len() != 1 {
-		t.Fatalf("expected one payload to be queued, got %d", controller.payloadPhaseQueue.Len())
+	if err := wait.PollUntilContextTimeout(context.Background(), 10*time.Millisecond, time.Second, true, func(ctx context.Context) (bool, error) {
+		return controller.payloadPhaseQueue.Len() == 1, nil
+	}); err != nil {
+		t.Fatalf("expected one payload to be queued: %v", err)
 	}
 }
 

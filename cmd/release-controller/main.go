@@ -492,8 +492,6 @@ func (o *options) Run() error {
 		hasSynced = append(hasSynced, releasePayloadInformer.Informer().HasSynced)
 		releasePayloadInformerFactory.Start(stopCh)
 	}
-	go c.RunPayloadPhaseSync(stopCh)
-
 	// register the publish and release namespaces
 	publishNamespaces := sets.NewString(o.PublishNamespaces...)
 	for _, ns := range sets.NewString(o.ReleaseNamespaces...).Union(publishNamespaces).List() {
@@ -587,6 +585,7 @@ func (o *options) Run() error {
 
 		// read the graph
 		go releasecontroller.SyncGraphToSecret(graph, false, releasesClient.CoreV1().Secrets(releaseNamespace), releaseNamespace, "release-upgrade-graph", stopCh)
+		go c.RunPayloadPhaseSync(stopCh)
 
 		c.RunSync(3, stopCh)
 		return nil
@@ -602,6 +601,7 @@ func (o *options) Run() error {
 			go c.processLegacyResults(6*time.Hour, stopCh)
 		}
 
+		go c.RunPayloadPhaseSync(stopCh)
 		c.RunSync(3, stopCh)
 		return nil
 	}
