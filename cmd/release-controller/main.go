@@ -472,6 +472,8 @@ func (o *options) Run() error {
 		c.signer = signer
 	}
 
+	c.LimitSources(o.LimitSources...)
+
 	if len(o.ListenAddr) > 0 {
 		http.DefaultServeMux.Handle("/metrics", promhttp.Handler())
 		go func() {

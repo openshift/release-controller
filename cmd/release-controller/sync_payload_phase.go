@@ -57,31 +57,35 @@ func (c *Controller) syncPayloadPhase(key string) error {
 		return fmt.Errorf("release payload %s/%s has incomplete payload coordinates", namespace, name)
 	}
 
-	imageStreamTagName := fmt.Sprintf("%s:%s", coordinates.ImagestreamName, coordinates.ImagestreamTagName)
-	imageStreamTag, err := c.imageClient.ImageStreamTags(coordinates.Namespace).Get(context.TODO(), imageStreamTagName, metav1.GetOptions{})
+	imageStream, err := c.imageClient.ImageStreams(coordinates.Namespace).Get(context.TODO(), coordinates.ImagestreamName, metav1.GetOptions{})
 	if errors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	imageStream = imageStream.DeepCopy()
+	tag := releasecontroller.FindTagReference(imageStream, coordinates.ImagestreamTagName)
+	if tag == nil {
+		return nil
+	}
 	if c.onlySources.Len() > 0 {
-		source, ok := queueKeyFor(imageStreamTag.Annotations[releasecontroller.ReleaseAnnotationSource])
+		source, ok := queueKeyFor(tag.Annotations[releasecontroller.ReleaseAnnotationSource])
 		if !ok || !c.onlySources.Has(source.name) {
 			return nil
 		}
 	}
-	if imageStreamTag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
+	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
 		return nil
 	}
 
-	if imageStreamTag.Annotations == nil {
-		imageStreamTag.Annotations = map[string]string{}
+	if tag.Annotations == nil {
+		tag.Annotations = map[string]string{}
 	}
-	imageStreamTag.Annotations[releasecontroller.ReleaseAnnotationPhase] = phase
+	tag.Annotations[releasecontroller.ReleaseAnnotationPhase] = phase
 
-	klog.V(2).Infof("Marking release payload %s/%s %s on image stream tag %s/%s", namespace, name, phase, coordinates.Namespace, imageStreamTagName)
-	_, err = c.imageClient.ImageStreamTags(coordinates.Namespace).Update(context.TODO(), imageStreamTag, metav1.UpdateOptions{})
+	klog.V(2).Infof("Marking release payload %s/%s %s on image stream tag %s/%s:%s", namespace, name, phase, coordinates.Namespace, coordinates.ImagestreamName, coordinates.ImagestreamTagName)
+	_, err = c.imageClient.ImageStreams(coordinates.Namespace).Update(context.TODO(), imageStream, metav1.UpdateOptions{})
 	if errors.IsNotFound(err) {
 		return nil
 	}

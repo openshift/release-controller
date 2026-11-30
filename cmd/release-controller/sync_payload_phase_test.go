@@ -116,16 +116,9 @@ func TestSyncPayloadPhase(t *testing.T) {
 				},
 				Status: v1alpha1.ReleasePayloadStatus{Conditions: []metav1.Condition{test.condition}},
 			}
-			imageStreamTag := &imagev1.ImageStreamTag{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "release:4.13.0",
-					Namespace: "ocp",
-					Annotations: map[string]string{
-						releasecontroller.ReleaseAnnotationPhase: test.initialPhase,
-					},
-				},
-			}
-			imageClient := imagefake.NewSimpleClientset(imageStreamTag)
+			imageClient := imagefake.NewSimpleClientset(imageStreamWithTag("ocp", "release", "4.13.0", map[string]string{
+				releasecontroller.ReleaseAnnotationPhase: test.initialPhase,
+			}))
 			payloadClient := payloadfake.NewSimpleClientset(payload)
 			payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, time.Second)
 			payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
@@ -150,11 +143,15 @@ func TestSyncPayloadPhase(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			updated, err := imageClient.ImageV1().ImageStreamTags("ocp").Get(context.TODO(), "release:4.13.0", metav1.GetOptions{})
+			updated, err := imageClient.ImageV1().ImageStreams("ocp").Get(context.TODO(), "release", metav1.GetOptions{})
 			if err != nil {
-				t.Fatalf("unexpected error getting image stream tag: %v", err)
+				t.Fatalf("unexpected error getting image stream: %v", err)
 			}
-			if got := updated.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != test.wantPhase {
+			updatedTag := releasecontroller.FindTagReference(updated, "4.13.0")
+			if updatedTag == nil {
+				t.Fatal("expected image stream tag to exist")
+			}
+			if got := updatedTag.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != test.wantPhase {
 				t.Errorf("expected phase %q, got %q", test.wantPhase, got)
 			}
 		})
@@ -244,14 +241,7 @@ func TestSyncPayloadPhaseHonorsLimitSources(t *testing.T) {
 			if test.source != "" {
 				annotations[releasecontroller.ReleaseAnnotationSource] = test.source
 			}
-			imageStreamTag := &imagev1.ImageStreamTag{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "release:4.13.0",
-					Namespace:   "ocp",
-					Annotations: annotations,
-				},
-			}
-			imageClient := imagefake.NewSimpleClientset(imageStreamTag)
+			imageClient := imagefake.NewSimpleClientset(imageStreamWithTag("ocp", "release", "4.13.0", annotations))
 			payloadClient := payloadfake.NewSimpleClientset(payload)
 			payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, time.Second)
 			payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
@@ -277,11 +267,15 @@ func TestSyncPayloadPhaseHonorsLimitSources(t *testing.T) {
 				t.Fatalf("unexpected error: %v", err)
 			}
 
-			updated, err := imageClient.ImageV1().ImageStreamTags("ocp").Get(context.TODO(), "release:4.13.0", metav1.GetOptions{})
+			updated, err := imageClient.ImageV1().ImageStreams("ocp").Get(context.TODO(), "release", metav1.GetOptions{})
 			if err != nil {
-				t.Fatalf("unexpected error getting image stream tag: %v", err)
+				t.Fatalf("unexpected error getting image stream: %v", err)
 			}
-			if got := updated.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != test.wantPhase {
+			updatedTag := releasecontroller.FindTagReference(updated, "4.13.0")
+			if updatedTag == nil {
+				t.Fatal("expected image stream tag to exist")
+			}
+			if got := updatedTag.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != test.wantPhase {
 				t.Errorf("expected phase %q, got %q", test.wantPhase, got)
 			}
 		})
@@ -298,4 +292,16 @@ func payloadWithCondition(conditionType string, status metav1.ConditionStatus) *
 
 func condition(conditionType string, status metav1.ConditionStatus) metav1.Condition {
 	return metav1.Condition{Type: conditionType, Status: status}
+}
+
+func imageStreamWithTag(namespace, streamName, tagName string, annotations map[string]string) *imagev1.ImageStream {
+	return &imagev1.ImageStream{
+		ObjectMeta: metav1.ObjectMeta{Name: streamName, Namespace: namespace},
+		Spec: imagev1.ImageStreamSpec{
+			Tags: []imagev1.TagReference{{
+				Name:        tagName,
+				Annotations: annotations,
+			}},
+		},
+	}
 }
