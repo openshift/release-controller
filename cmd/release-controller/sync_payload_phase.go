@@ -93,6 +93,9 @@ func (c *Controller) syncPayloadPhase(key string) error {
 }
 
 func payloadPhase(payload *releasepayloadv1alpha1.ReleasePayload) string {
+	if status, found := payloadCondition(payload, releasepayloadv1alpha1.ConditionPayloadFailed); found && status == metav1.ConditionTrue {
+		return ""
+	}
 	for _, condition := range payload.Status.Conditions {
 		switch condition.Type {
 		case releasepayloadv1alpha1.ConditionPayloadAccepted:

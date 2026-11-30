@@ -168,7 +168,7 @@ func TestAddReleasePayloadNamespaceReconcilesExistingTerminalPayloads(t *testing
 		},
 	}
 	payloadClient := payloadfake.NewSimpleClientset(payload)
-	payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, time.Second)
+	payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, 0)
 	payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
 
 	controller := &Controller{
@@ -279,6 +279,63 @@ func TestSyncPayloadPhaseHonorsLimitSources(t *testing.T) {
 				t.Errorf("expected phase %q, got %q", test.wantPhase, got)
 			}
 		})
+	}
+}
+
+func TestSyncPayloadPhasePreservesFailedPayloads(t *testing.T) {
+	payload := &v1alpha1.ReleasePayload{
+		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
+		Spec: v1alpha1.ReleasePayloadSpec{
+			PayloadCoordinates: v1alpha1.PayloadCoordinates{
+				Namespace:          "ocp",
+				ImagestreamName:    "release",
+				ImagestreamTagName: "4.13.0",
+			},
+		},
+		Status: v1alpha1.ReleasePayloadStatus{
+			Conditions: []metav1.Condition{
+				condition(v1alpha1.ConditionPayloadFailed, metav1.ConditionTrue),
+				condition(v1alpha1.ConditionPayloadRejected, metav1.ConditionTrue),
+			},
+		},
+	}
+	imageClient := imagefake.NewSimpleClientset(imageStreamWithTag("ocp", "release", "4.13.0", map[string]string{
+		releasecontroller.ReleaseAnnotationPhase: releasecontroller.ReleasePhaseReady,
+	}))
+	payloadClient := payloadfake.NewSimpleClientset(payload)
+	payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, 0)
+	payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
+
+	controller := &Controller{
+		imageClient: imageClient.ImageV1(),
+		releasePayloadLister: &releasecontroller.MultiReleasePayloadLister{
+			Listers: map[string]payloadlisters.ReleasePayloadNamespaceLister{
+				"ocp": payloadInformer.Lister().ReleasePayloads("ocp"),
+			},
+		},
+	}
+
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	payloadInformerFactory.Start(stopCh)
+	if !cache.WaitForNamedCacheSync("failed payload", stopCh, payloadInformer.Informer().HasSynced) {
+		t.Fatal("failed to wait for payload cache sync")
+	}
+
+	if err := controller.syncPayloadPhase("ocp/4.13.0"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	updated, err := imageClient.ImageV1().ImageStreams("ocp").Get(context.TODO(), "release", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error getting image stream: %v", err)
+	}
+	tag := releasecontroller.FindTagReference(updated, "4.13.0")
+	if tag == nil {
+		t.Fatal("expected image stream tag to exist")
+	}
+	if got := tag.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != releasecontroller.ReleasePhaseReady {
+		t.Errorf("expected phase %q, got %q", releasecontroller.ReleasePhaseReady, got)
 	}
 }
 
