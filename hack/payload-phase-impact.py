@@ -104,6 +104,7 @@ def analyze(
     }
     source_filter = set(sources)
     counts = Counter()
+    ignored_reasons = Counter()
     updates_by_namespace = Counter()
     current_phases = Counter()
     desired_phases = Counter()
@@ -123,7 +124,23 @@ def analyze(
 
         if result["phase"] is None:
             counts["nonTerminal"] += 1
+            status = payload.get("status", {})
+            creation_status = status.get("releaseCreationJobResult", {}).get("status") or "<unset>"
+            failed = condition(payload, "PayloadFailed")
+            if creation_status != "Success":
+                ignored_reasons[f"releaseCreationJobResult={creation_status}"] += 1
+            elif failed is not None and failed.get("status") == "True":
+                ignored_reasons["payloadFailed=True"] += 1
+            else:
+                ignored_reasons["noTerminalAcceptanceCondition"] += 1
             result["action"] = "ignored"
+            result["ignoredBecause"] = (
+                f"releaseCreationJobResult={creation_status}"
+                if creation_status != "Success"
+                else "payloadFailed=True"
+                if failed is not None and failed.get("status") == "True"
+                else "noTerminalAcceptanceCondition"
+            )
             details.append(result)
             continue
 
@@ -199,6 +216,7 @@ def analyze(
 
     return {
         "counts": dict(sorted(counts.items())),
+        "nonTerminalByReason": dict(sorted(ignored_reasons.items())),
         "updatesByNamespace": dict(sorted(updates_by_namespace.items())),
         "currentPhases": dict(sorted(current_phases.items())),
         "desiredPhases": dict(sorted(desired_phases.items())),
@@ -219,6 +237,7 @@ def print_table(result: dict[str, Any], limit: int) -> None:
     print(f"Incomplete coordinates:     {counts.get('incompleteCoordinates', 0)}")
     print(f"Excluded by source filter:  {counts.get('excludedBySourceFilter', 0)}")
     print()
+    print("Non-terminal reasons:", json.dumps(result["nonTerminalByReason"], sort_keys=True))
     print("Current phases:", json.dumps(result["currentPhases"], sort_keys=True))
     print("Desired phases:", json.dumps(result["desiredPhases"], sort_keys=True))
     print()
