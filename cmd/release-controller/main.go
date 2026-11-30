@@ -492,6 +492,7 @@ func (o *options) Run() error {
 		hasSynced = append(hasSynced, releasePayloadInformer.Informer().HasSynced)
 		releasePayloadInformerFactory.Start(stopCh)
 	}
+	go c.RunPayloadPhaseSync(stopCh)
 
 	// register the publish and release namespaces
 	publishNamespaces := sets.NewString(o.PublishNamespaces...)

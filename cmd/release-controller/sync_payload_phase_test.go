@@ -1,0 +1,208 @@
+package main
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	imagev1 "github.com/openshift/api/image/v1"
+	imagefake "github.com/openshift/client-go/image/clientset/versioned/fake"
+	"github.com/openshift/release-controller/pkg/apis/release/v1alpha1"
+	payloadfake "github.com/openshift/release-controller/pkg/client/clientset/versioned/fake"
+	payloadinformers "github.com/openshift/release-controller/pkg/client/informers/externalversions"
+	payloadlisters "github.com/openshift/release-controller/pkg/client/listers/release/v1alpha1"
+	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
+)
+
+func TestPayloadPhaseConditionChanged(t *testing.T) {
+	tests := []struct {
+		name string
+		old  *v1alpha1.ReleasePayload
+		new  *v1alpha1.ReleasePayload
+		want bool
+	}{
+		{
+			name: "accepted status changes",
+			old:  payloadWithCondition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionUnknown),
+			new:  payloadWithCondition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
+			want: true,
+		},
+		{
+			name: "rejected status changes",
+			old:  payloadWithCondition(v1alpha1.ConditionPayloadRejected, metav1.ConditionFalse),
+			new:  payloadWithCondition(v1alpha1.ConditionPayloadRejected, metav1.ConditionTrue),
+			want: true,
+		},
+		{
+			name: "other condition changes are ignored",
+			old:  payloadWithCondition(v1alpha1.ConditionPayloadCreated, metav1.ConditionFalse),
+			new:  payloadWithCondition(v1alpha1.ConditionPayloadCreated, metav1.ConditionTrue),
+			want: false,
+		},
+		{
+			name: "condition details change without status change is ignored",
+			old:  payloadWithCondition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
+			new: &v1alpha1.ReleasePayload{
+				Status: v1alpha1.ReleasePayloadStatus{
+					Conditions: []metav1.Condition{{
+						Type:    v1alpha1.ConditionPayloadAccepted,
+						Status:  metav1.ConditionTrue,
+						Reason:  "NewReason",
+						Message: "new message",
+					}},
+				},
+			},
+			want: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := payloadPhaseConditionChanged(test.old, test.new); got != test.want {
+				t.Errorf("expected %t, got %t", test.want, got)
+			}
+		})
+	}
+}
+
+func TestSyncPayloadPhase(t *testing.T) {
+	tests := []struct {
+		name         string
+		condition    metav1.Condition
+		initialPhase string
+		wantPhase    string
+	}{
+		{
+			name:         "accepted payload updates phase annotation",
+			condition:    condition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
+			initialPhase: releasecontroller.ReleasePhaseReady,
+			wantPhase:    releasecontroller.ReleasePhaseAccepted,
+		},
+		{
+			name:         "rejected payload updates phase annotation",
+			condition:    condition(v1alpha1.ConditionPayloadRejected, metav1.ConditionTrue),
+			initialPhase: releasecontroller.ReleasePhaseReady,
+			wantPhase:    releasecontroller.ReleasePhaseRejected,
+		},
+		{
+			name:         "matching phase is unchanged",
+			condition:    condition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
+			initialPhase: releasecontroller.ReleasePhaseAccepted,
+			wantPhase:    releasecontroller.ReleasePhaseAccepted,
+		},
+		{
+			name:         "non-terminal condition is ignored",
+			condition:    condition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionUnknown),
+			initialPhase: releasecontroller.ReleasePhaseReady,
+			wantPhase:    releasecontroller.ReleasePhaseReady,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			payload := &v1alpha1.ReleasePayload{
+				ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
+				Spec: v1alpha1.ReleasePayloadSpec{
+					PayloadCoordinates: v1alpha1.PayloadCoordinates{
+						Namespace:          "ocp",
+						ImagestreamName:    "release",
+						ImagestreamTagName: "4.13.0",
+					},
+				},
+				Status: v1alpha1.ReleasePayloadStatus{Conditions: []metav1.Condition{test.condition}},
+			}
+			imageStreamTag := &imagev1.ImageStreamTag{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "release:4.13.0",
+					Namespace: "ocp",
+					Annotations: map[string]string{
+						releasecontroller.ReleaseAnnotationPhase: test.initialPhase,
+					},
+				},
+			}
+			imageClient := imagefake.NewSimpleClientset(imageStreamTag)
+			payloadClient := payloadfake.NewSimpleClientset(payload)
+			payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, time.Second)
+			payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
+
+			controller := &Controller{
+				imageClient: imageClient.ImageV1(),
+				releasePayloadLister: &releasecontroller.MultiReleasePayloadLister{
+					Listers: map[string]payloadlisters.ReleasePayloadNamespaceLister{
+						"ocp": payloadInformer.Lister().ReleasePayloads("ocp"),
+					},
+				},
+			}
+
+			stopCh := make(chan struct{})
+			defer close(stopCh)
+			payloadInformerFactory.Start(stopCh)
+			if !cache.WaitForNamedCacheSync(test.name, stopCh, payloadInformer.Informer().HasSynced) {
+				t.Fatal("failed to wait for payload cache sync")
+			}
+
+			if err := controller.syncPayloadPhase("ocp/4.13.0"); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			updated, err := imageClient.ImageV1().ImageStreamTags("ocp").Get(context.TODO(), "release:4.13.0", metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("unexpected error getting image stream tag: %v", err)
+			}
+			if got := updated.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != test.wantPhase {
+				t.Errorf("expected phase %q, got %q", test.wantPhase, got)
+			}
+		})
+	}
+}
+
+func TestAddReleasePayloadNamespaceReconcilesExistingTerminalPayloads(t *testing.T) {
+	payload := &v1alpha1.ReleasePayload{
+		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
+		Status: v1alpha1.ReleasePayloadStatus{
+			Conditions: []metav1.Condition{
+				condition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
+			},
+		},
+	}
+	payloadClient := payloadfake.NewSimpleClientset(payload)
+	payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, time.Second)
+	payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
+
+	controller := &Controller{
+		releasePayloadLister: &releasecontroller.MultiReleasePayloadLister{
+			Listers: map[string]payloadlisters.ReleasePayloadNamespaceLister{},
+		},
+		payloadPhaseQueue: workqueue.NewTypedRateLimitingQueueWithConfig(
+			workqueue.DefaultTypedControllerRateLimiter[string](),
+			workqueue.TypedRateLimitingQueueConfig[string]{Name: "payloadPhase"},
+		),
+	}
+	controller.AddReleasePayloadNamespace("ocp", payloadInformer)
+
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	payloadInformerFactory.Start(stopCh)
+	if !cache.WaitForNamedCacheSync("payload phase", stopCh, payloadInformer.Informer().HasSynced) {
+		t.Fatal("failed to wait for payload cache sync")
+	}
+
+	if controller.payloadPhaseQueue.Len() != 1 {
+		t.Fatalf("expected one payload to be queued, got %d", controller.payloadPhaseQueue.Len())
+	}
+}
+
+func payloadWithCondition(conditionType string, status metav1.ConditionStatus) *v1alpha1.ReleasePayload {
+	return &v1alpha1.ReleasePayload{
+		Status: v1alpha1.ReleasePayloadStatus{
+			Conditions: []metav1.Condition{condition(conditionType, status)},
+		},
+	}
+}
+
+func condition(conditionType string, status metav1.ConditionStatus) metav1.Condition {
+	return metav1.Condition{Type: conditionType, Status: status}
+}
