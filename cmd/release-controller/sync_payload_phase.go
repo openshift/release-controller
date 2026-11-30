@@ -65,6 +65,12 @@ func (c *Controller) syncPayloadPhase(key string) error {
 	if err != nil {
 		return err
 	}
+	if c.onlySources.Len() > 0 {
+		source, ok := queueKeyFor(imageStreamTag.Annotations[releasecontroller.ReleaseAnnotationSource])
+		if !ok || !c.onlySources.Has(source.name) {
+			return nil
+		}
+	}
 	if imageStreamTag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
 		return nil
 	}
