@@ -114,7 +114,12 @@ func TestSyncPayloadPhase(t *testing.T) {
 						ImagestreamTagName: "4.13.0",
 					},
 				},
-				Status: v1alpha1.ReleasePayloadStatus{Conditions: []metav1.Condition{test.condition}},
+				Status: v1alpha1.ReleasePayloadStatus{
+					ReleaseCreationJobResult: v1alpha1.ReleaseCreationJobResult{
+						Status: v1alpha1.ReleaseCreationJobSuccess,
+					},
+					Conditions: []metav1.Condition{test.condition},
+				},
 			}
 			imageClient := imagefake.NewSimpleClientset(imageStreamWithTag("ocp", "release", "4.13.0", map[string]string{
 				releasecontroller.ReleaseAnnotationPhase: test.initialPhase,
@@ -162,6 +167,9 @@ func TestAddReleasePayloadNamespaceReconcilesExistingTerminalPayloads(t *testing
 	payload := &v1alpha1.ReleasePayload{
 		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
 		Status: v1alpha1.ReleasePayloadStatus{
+			ReleaseCreationJobResult: v1alpha1.ReleaseCreationJobResult{
+				Status: v1alpha1.ReleaseCreationJobSuccess,
+			},
 			Conditions: []metav1.Condition{
 				condition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
 			},
@@ -230,6 +238,9 @@ func TestSyncPayloadPhaseHonorsLimitSources(t *testing.T) {
 					},
 				},
 				Status: v1alpha1.ReleasePayloadStatus{
+					ReleaseCreationJobResult: v1alpha1.ReleaseCreationJobResult{
+						Status: v1alpha1.ReleaseCreationJobSuccess,
+					},
 					Conditions: []metav1.Condition{
 						condition(v1alpha1.ConditionPayloadAccepted, metav1.ConditionTrue),
 					},
@@ -336,6 +347,74 @@ func TestSyncPayloadPhasePreservesFailedPayloads(t *testing.T) {
 	}
 	if got := tag.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != releasecontroller.ReleasePhaseReady {
 		t.Errorf("expected phase %q, got %q", releasecontroller.ReleasePhaseReady, got)
+	}
+}
+
+func TestSyncPayloadPhaseWritesRejectionDiagnostics(t *testing.T) {
+	payload := &v1alpha1.ReleasePayload{
+		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
+		Spec: v1alpha1.ReleasePayloadSpec{
+			PayloadCoordinates: v1alpha1.PayloadCoordinates{
+				Namespace:          "ocp",
+				ImagestreamName:    "release",
+				ImagestreamTagName: "4.13.0",
+			},
+		},
+		Status: v1alpha1.ReleasePayloadStatus{
+			ReleaseCreationJobResult: v1alpha1.ReleaseCreationJobResult{
+				Status: v1alpha1.ReleaseCreationJobSuccess,
+			},
+			Conditions: []metav1.Condition{{
+				Type:    v1alpha1.ConditionPayloadRejected,
+				Status:  metav1.ConditionTrue,
+				Reason:  "BlockingJobFailed",
+				Message: "release verification step failed",
+			}},
+		},
+	}
+	imageClient := imagefake.NewSimpleClientset(imageStreamWithTag("ocp", "release", "4.13.0", map[string]string{
+		releasecontroller.ReleaseAnnotationPhase: releasecontroller.ReleasePhaseReady,
+	}))
+	payloadClient := payloadfake.NewSimpleClientset(payload)
+	payloadInformerFactory := payloadinformers.NewSharedInformerFactory(payloadClient, 0)
+	payloadInformer := payloadInformerFactory.Release().V1alpha1().ReleasePayloads()
+
+	controller := &Controller{
+		imageClient: imageClient.ImageV1(),
+		releasePayloadLister: &releasecontroller.MultiReleasePayloadLister{
+			Listers: map[string]payloadlisters.ReleasePayloadNamespaceLister{
+				"ocp": payloadInformer.Lister().ReleasePayloads("ocp"),
+			},
+		},
+	}
+
+	stopCh := make(chan struct{})
+	defer close(stopCh)
+	payloadInformerFactory.Start(stopCh)
+	if !cache.WaitForNamedCacheSync("rejected payload diagnostics", stopCh, payloadInformer.Informer().HasSynced) {
+		t.Fatal("failed to wait for payload cache sync")
+	}
+
+	if err := controller.syncPayloadPhase("ocp/4.13.0"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	updated, err := imageClient.ImageV1().ImageStreams("ocp").Get(context.TODO(), "release", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error getting image stream: %v", err)
+	}
+	tag := releasecontroller.FindTagReference(updated, "4.13.0")
+	if tag == nil {
+		t.Fatal("expected image stream tag to exist")
+	}
+	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] != releasecontroller.ReleasePhaseRejected {
+		t.Errorf("expected phase %q, got %q", releasecontroller.ReleasePhaseRejected, tag.Annotations[releasecontroller.ReleaseAnnotationPhase])
+	}
+	if tag.Annotations[releasecontroller.ReleaseAnnotationReason] != "BlockingJobFailed" {
+		t.Errorf("unexpected rejection reason: %q", tag.Annotations[releasecontroller.ReleaseAnnotationReason])
+	}
+	if tag.Annotations[releasecontroller.ReleaseAnnotationMessage] != "release verification step failed" {
+		t.Errorf("unexpected rejection message: %q", tag.Annotations[releasecontroller.ReleaseAnnotationMessage])
 	}
 }
 

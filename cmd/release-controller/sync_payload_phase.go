@@ -76,13 +76,26 @@ func (c *Controller) syncPayloadPhase(key string) error {
 		}
 	}
 	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
-		return nil
+		reason, message := getRejectionDetails(payload)
+		if phase != releasecontroller.ReleasePhaseRejected ||
+			(tag.Annotations[releasecontroller.ReleaseAnnotationReason] == reason &&
+				tag.Annotations[releasecontroller.ReleaseAnnotationMessage] == message) {
+			return nil
+		}
 	}
 
 	if tag.Annotations == nil {
 		tag.Annotations = map[string]string{}
 	}
 	tag.Annotations[releasecontroller.ReleaseAnnotationPhase] = phase
+	if phase == releasecontroller.ReleasePhaseRejected {
+		reason, message := getRejectionDetails(payload)
+		tag.Annotations[releasecontroller.ReleaseAnnotationReason] = reason
+		tag.Annotations[releasecontroller.ReleaseAnnotationMessage] = message
+	} else {
+		delete(tag.Annotations, releasecontroller.ReleaseAnnotationReason)
+		delete(tag.Annotations, releasecontroller.ReleaseAnnotationMessage)
+	}
 
 	klog.V(2).Infof("Marking release payload %s/%s %s on image stream tag %s/%s:%s", namespace, name, phase, coordinates.Namespace, coordinates.ImagestreamName, coordinates.ImagestreamTagName)
 	_, err = c.imageClient.ImageStreams(coordinates.Namespace).Update(context.TODO(), imageStream, metav1.UpdateOptions{})
@@ -93,6 +106,9 @@ func (c *Controller) syncPayloadPhase(key string) error {
 }
 
 func payloadPhase(payload *releasepayloadv1alpha1.ReleasePayload) string {
+	if payload.Status.ReleaseCreationJobResult.Status != releasepayloadv1alpha1.ReleaseCreationJobSuccess {
+		return ""
+	}
 	if status, found := payloadCondition(payload, releasepayloadv1alpha1.ConditionPayloadFailed); found && status == metav1.ConditionTrue {
 		return ""
 	}
