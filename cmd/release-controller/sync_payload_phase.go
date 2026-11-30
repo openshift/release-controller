@@ -76,10 +76,14 @@ func (c *Controller) syncPayloadPhase(key string) error {
 		}
 	}
 	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
-		reason, message := getRejectionDetails(payload)
-		if phase != releasecontroller.ReleasePhaseRejected ||
-			(tag.Annotations[releasecontroller.ReleaseAnnotationReason] == reason &&
-				tag.Annotations[releasecontroller.ReleaseAnnotationMessage] == message) {
+		currentReason, hasReason := tag.Annotations[releasecontroller.ReleaseAnnotationReason]
+		currentMessage, hasMessage := tag.Annotations[releasecontroller.ReleaseAnnotationMessage]
+		if phase == releasecontroller.ReleasePhaseRejected {
+			reason, message := getRejectionDetails(payload)
+			if currentReason == reason && currentMessage == message {
+				return nil
+			}
+		} else if !hasReason && !hasMessage {
 			return nil
 		}
 	}
