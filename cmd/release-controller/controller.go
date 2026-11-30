@@ -96,6 +96,11 @@ type Controller struct {
 	jiraQueue workqueue.TypedRateLimitingInterface[queueKey]
 	// legacyResultsQueue is the list of previous releases that need to migrate to ReleasePayloads
 	legacyResultsQueue workqueue.TypedRateLimitingInterface[queueKey]
+	// payloadPhaseQueue is the list of ReleasePayloads whose phase conditions have changed
+	payloadPhaseQueue workqueue.TypedRateLimitingInterface[string]
+	// payloadPhaseSyncs are the ReleasePayload informers that must be synced before
+	// payload phase annotations are updated
+	payloadPhaseSyncs []cache.InformerSynced
 
 	// auditTracker keeps track of when tags were audited
 	auditTracker *AuditTracker
@@ -231,6 +236,7 @@ func NewController(
 		releasePayloadLister: &releasecontroller.MultiReleasePayloadLister{Listers: make(map[string]v1alpha1.ReleasePayloadNamespaceLister)},
 
 		legacyResultsQueue: workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[queueKey](), workqueue.TypedRateLimitingQueueConfig[queueKey]{Name: "legacyResults"}),
+		payloadPhaseQueue:  workqueue.NewTypedRateLimitingQueueWithConfig(workqueue.DefaultTypedControllerRateLimiter[string](), workqueue.TypedRateLimitingQueueConfig[string]{Name: "payloadPhase"}),
 
 		manifestListMode: manifestListMode,
 	}
@@ -292,12 +298,26 @@ func (c *Controller) AddPublishNamespace(ns string, imagestreams imageinformers.
 // for releasepayloads.
 func (c *Controller) AddReleasePayloadNamespace(ns string, releasePayloads releasepayloadinformer.ReleasePayloadInformer) {
 	c.releasePayloadLister.Listers[ns] = releasePayloads.Lister().ReleasePayloads(ns)
+	c.payloadPhaseSyncs = append(c.payloadPhaseSyncs, releasePayloads.Informer().HasSynced)
 
 	if _, err := releasePayloads.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		UpdateFunc: func(old, cur any) {
-			payload, ok := cur.(*releasepayloadv1alpha1.ReleasePayload)
+		AddFunc: func(obj any) {
+			payload, ok := obj.(*releasepayloadv1alpha1.ReleasePayload)
 			if !ok {
 				return
+			}
+			if payloadPhase(payload) != "" {
+				c.payloadPhaseQueue.Add(payload.Namespace + "/" + payload.Name)
+			}
+		},
+		UpdateFunc: func(old, cur any) {
+			oldPayload, oldOK := old.(*releasepayloadv1alpha1.ReleasePayload)
+			payload, ok := cur.(*releasepayloadv1alpha1.ReleasePayload)
+			if !ok || !oldOK {
+				return
+			}
+			if payloadPhaseConditionChanged(oldPayload, payload) {
+				c.payloadPhaseQueue.Add(payload.Namespace + "/" + payload.Name)
 			}
 			c.addQueueKey(queueKey{
 				namespace: payload.Spec.PayloadCoordinates.Namespace,
@@ -433,6 +453,43 @@ func (c *Controller) RunSync(workers int, stopCh <-chan struct{}) {
 func (c *Controller) RunAudit(workers int, stopCh <-chan struct{}) {
 	c.syncFn = c.syncAudit
 	c.run(workers, stopCh)
+}
+
+// RunPayloadPhaseSync keeps the phase annotation on release ImageStreamTags synchronized with
+// the terminal acceptance conditions on ReleasePayloads.
+func (c *Controller) RunPayloadPhaseSync(stopCh <-chan struct{}) {
+	defer utilruntime.HandleCrash()
+	defer c.payloadPhaseQueue.ShutDown()
+
+	if !cache.WaitForCacheSync(stopCh, c.payloadPhaseSyncs...) {
+		utilruntime.HandleError(fmt.Errorf("timed out waiting for caches to sync"))
+		return
+	}
+
+	go wait.Until(c.payloadPhaseWorker, time.Second, stopCh)
+	<-stopCh
+}
+
+func (c *Controller) payloadPhaseWorker() {
+	for c.processNextPayloadPhase() {
+	}
+}
+
+func (c *Controller) processNextPayloadPhase() bool {
+	key, quit := c.payloadPhaseQueue.Get()
+	if quit {
+		return false
+	}
+	defer c.payloadPhaseQueue.Done(key)
+
+	if err := c.syncPayloadPhase(key); err != nil {
+		utilruntime.HandleError(fmt.Errorf("%v failed with: %w", key, err))
+		c.payloadPhaseQueue.AddRateLimited(key)
+		return true
+	}
+
+	c.payloadPhaseQueue.Forget(key)
+	return true
 }
 
 // run begins watching and syncing.

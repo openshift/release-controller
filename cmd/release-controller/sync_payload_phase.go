@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"fmt"
+
+	releasepayloadv1alpha1 "github.com/openshift/release-controller/pkg/apis/release/v1alpha1"
+	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
+	"k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/klog"
+)
+
+const payloadPhaseSyncReason = "ReleaseControllerPhaseAnnotationSync"
+
+func payloadPhaseConditionChanged(oldPayload, currentPayload *releasepayloadv1alpha1.ReleasePayload) bool {
+	for _, conditionType := range []string{
+		releasepayloadv1alpha1.ConditionPayloadAccepted,
+		releasepayloadv1alpha1.ConditionPayloadRejected,
+		releasepayloadv1alpha1.ConditionPayloadFailed,
+	} {
+		if payloadPhaseConditionChangedFor(oldPayload, currentPayload, conditionType) {
+			return true
+		}
+	}
+	return false
+}
+
+func payloadPhaseConditionChangedFor(oldPayload, currentPayload *releasepayloadv1alpha1.ReleasePayload, conditionType string) bool {
+	oldCondition, oldFound := payloadCondition(oldPayload, conditionType)
+	currentCondition, currentFound := payloadCondition(currentPayload, conditionType)
+	return oldCondition.Status != currentCondition.Status || oldFound != currentFound
+}
+
+func payloadCondition(payload *releasepayloadv1alpha1.ReleasePayload, conditionType string) (metav1.Condition, bool) {
+	for _, condition := range payload.Status.Conditions {
+		if condition.Type == conditionType {
+			return condition, true
+		}
+	}
+	return metav1.Condition{}, false
+}
+
+func (c *Controller) syncPayloadPhase(key string) error {
+	namespace, name, err := cache.SplitMetaNamespaceKey(key)
+	if err != nil {
+		return err
+	}
+
+	payload, err := c.releasePayloadLister.ReleasePayloads(namespace).Get(name)
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	phase := payloadPhase(payload)
+	if phase == "" {
+		return nil
+	}
+
+	coordinates := payload.Spec.PayloadCoordinates
+	if coordinates.Namespace == "" || coordinates.ImagestreamName == "" || coordinates.ImagestreamTagName == "" {
+		return fmt.Errorf("release payload %s/%s has incomplete payload coordinates", namespace, name)
+	}
+
+	imageStream, err := c.imageClient.ImageStreams(coordinates.Namespace).Get(context.TODO(), coordinates.ImagestreamName, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	imageStream = imageStream.DeepCopy()
+	tag := releasecontroller.FindTagReference(imageStream, coordinates.ImagestreamTagName)
+	if tag == nil {
+		return nil
+	}
+	if tag.Annotations[releasecontroller.ReleaseAnnotationPhase] == phase {
+		return nil
+	}
+
+	if tag.Annotations == nil {
+		tag.Annotations = map[string]string{}
+	}
+	tag.Annotations[releasecontroller.ReleaseAnnotationPhase] = phase
+	tag.Annotations[releasecontroller.ReleaseAnnotationReason] = payloadPhaseSyncReason
+	delete(tag.Annotations, releasecontroller.ReleaseAnnotationMessage)
+
+	klog.V(2).Infof("Marking release payload %s/%s %s on image stream tag %s/%s:%s", namespace, name, phase, coordinates.Namespace, coordinates.ImagestreamName, coordinates.ImagestreamTagName)
+	_, err = c.imageClient.ImageStreams(coordinates.Namespace).Update(context.TODO(), imageStream, metav1.UpdateOptions{})
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func payloadPhase(payload *releasepayloadv1alpha1.ReleasePayload) string {
+	phase := releasecontroller.GetReleasePhase(payload)
+	switch phase {
+	case releasecontroller.ReleasePhaseAccepted,
+		releasecontroller.ReleasePhaseRejected,
+		releasecontroller.ReleasePhaseFailed:
+		return phase
+	default:
+		return ""
+	}
+}

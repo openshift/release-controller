@@ -472,6 +472,8 @@ func (o *options) Run() error {
 		c.signer = signer
 	}
 
+	c.LimitSources(o.LimitSources...)
+
 	if len(o.ListenAddr) > 0 {
 		http.DefaultServeMux.Handle("/metrics", promhttp.Handler())
 		go func() {
@@ -492,7 +494,6 @@ func (o *options) Run() error {
 		hasSynced = append(hasSynced, releasePayloadInformer.Informer().HasSynced)
 		releasePayloadInformerFactory.Start(stopCh)
 	}
-
 	// register the publish and release namespaces
 	publishNamespaces := sets.NewString(o.PublishNamespaces...)
 	for _, ns := range sets.NewString(o.ReleaseNamespaces...).Union(publishNamespaces).List() {
@@ -601,6 +602,7 @@ func (o *options) Run() error {
 			go c.processLegacyResults(6*time.Hour, stopCh)
 		}
 
+		go c.RunPayloadPhaseSync(stopCh)
 		c.RunSync(3, stopCh)
 		return nil
 	}
