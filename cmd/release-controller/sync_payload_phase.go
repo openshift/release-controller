@@ -18,6 +18,7 @@ func payloadPhaseConditionChanged(oldPayload, currentPayload *releasepayloadv1al
 	for _, conditionType := range []string{
 		releasepayloadv1alpha1.ConditionPayloadAccepted,
 		releasepayloadv1alpha1.ConditionPayloadRejected,
+		releasepayloadv1alpha1.ConditionPayloadFailed,
 	} {
 		if payloadPhaseConditionChangedFor(oldPayload, currentPayload, conditionType) {
 			return true
@@ -103,10 +104,10 @@ func (c *Controller) syncPayloadPhase(key string) error {
 }
 
 func payloadPhase(payload *releasepayloadv1alpha1.ReleasePayload) string {
-	if payload.Status.ReleaseCreationJobResult.Status != releasepayloadv1alpha1.ReleaseCreationJobSuccess {
-		return ""
-	}
 	if condition, found := payloadCondition(payload, releasepayloadv1alpha1.ConditionPayloadFailed); found && condition.Status == metav1.ConditionTrue {
+		return releasecontroller.ReleasePhaseFailed
+	}
+	if payload.Status.ReleaseCreationJobResult.Status != releasepayloadv1alpha1.ReleaseCreationJobSuccess {
 		return ""
 	}
 	for _, condition := range payload.Status.Conditions {

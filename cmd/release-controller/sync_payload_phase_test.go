@@ -39,6 +39,12 @@ func TestPayloadPhaseConditionChanged(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "failed status changes",
+			old:  payloadWithCondition(v1alpha1.ConditionPayloadFailed, metav1.ConditionFalse),
+			new:  payloadWithCondition(v1alpha1.ConditionPayloadFailed, metav1.ConditionTrue),
+			want: true,
+		},
+		{
 			name: "other condition changes are ignored",
 			old:  payloadWithCondition(v1alpha1.ConditionPayloadCreated, metav1.ConditionFalse),
 			new:  payloadWithCondition(v1alpha1.ConditionPayloadCreated, metav1.ConditionTrue),
@@ -88,6 +94,12 @@ func TestSyncPayloadPhase(t *testing.T) {
 			condition:    condition(v1alpha1.ConditionPayloadRejected, metav1.ConditionTrue),
 			initialPhase: releasecontroller.ReleasePhaseReady,
 			wantPhase:    releasecontroller.ReleasePhaseRejected,
+		},
+		{
+			name:         "failed payload updates phase annotation",
+			condition:    condition(v1alpha1.ConditionPayloadFailed, metav1.ConditionTrue),
+			initialPhase: releasecontroller.ReleasePhaseReady,
+			wantPhase:    releasecontroller.ReleasePhaseFailed,
 		},
 		{
 			name:         "matching phase is unchanged",
@@ -293,7 +305,7 @@ func TestSyncPayloadPhaseHonorsLimitSources(t *testing.T) {
 	}
 }
 
-func TestSyncPayloadPhasePreservesFailedPayloads(t *testing.T) {
+func TestSyncPayloadPhaseMarksFailedPayloads(t *testing.T) {
 	payload := &v1alpha1.ReleasePayload{
 		ObjectMeta: metav1.ObjectMeta{Name: "4.13.0", Namespace: "ocp"},
 		Spec: v1alpha1.ReleasePayloadSpec{
@@ -345,8 +357,8 @@ func TestSyncPayloadPhasePreservesFailedPayloads(t *testing.T) {
 	if tag == nil {
 		t.Fatal("expected image stream tag to exist")
 	}
-	if got := tag.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != releasecontroller.ReleasePhaseReady {
-		t.Errorf("expected phase %q, got %q", releasecontroller.ReleasePhaseReady, got)
+	if got := tag.Annotations[releasecontroller.ReleaseAnnotationPhase]; got != releasecontroller.ReleasePhaseFailed {
+		t.Errorf("expected phase %q, got %q", releasecontroller.ReleasePhaseFailed, got)
 	}
 }
 
