@@ -48,13 +48,27 @@ func validateReleaseConfigs(configDir string) error {
 	if err != nil {
 		return fmt.Errorf("error encountered while trying to read config files: %w", err)
 	}
-	errors = append(errors, validateAsyncJobs(releaseConfigs)...)
-	errors = append(errors, validateUpgradeJobs(releaseConfigs)...)
+	// Validate each overlay independently so that job-name collisions with shared
+	// jobs or other overlays cannot hide invalid definitions.
+	verificationConfigs := releaseConfigs
+	for _, config := range releaseConfigs {
+		if err := releasecontroller.ValidateVerifyByMinor(&config); err != nil {
+			errors = append(errors, fmt.Errorf("%s: %w", config.Name, err))
+		}
+		for minor, jobs := range config.VerifyByMinor {
+			verificationConfigs = append(verificationConfigs, releasecontroller.ReleaseConfig{
+				Name:   fmt.Sprintf("%s: verifyByMinor[%q]", config.Name, minor),
+				Verify: jobs,
+			})
+		}
+	}
+	errors = append(errors, validateAsyncJobs(verificationConfigs)...)
+	errors = append(errors, validateUpgradeJobs(verificationConfigs)...)
 	errors = append(errors, verifyPeriodicFields(releaseConfigs)...)
 	errors = append(errors, findDuplicatePeriodics(releaseConfigs)...)
-	errors = append(errors, validateQualifiers(releaseConfigs)...)
-	errors = append(errors, validateOptionalAggregatedJobs(releaseConfigs)...)
-	errors = append(errors, validateVerifyNames(releaseConfigs)...)
+	errors = append(errors, validateQualifiers(verificationConfigs)...)
+	errors = append(errors, validateOptionalAggregatedJobs(verificationConfigs)...)
+	errors = append(errors, validateVerifyNames(verificationConfigs)...)
 	errors = append(errors, validateKonfluxReleases(releaseConfigs)...)
 	return utilerrors.NewAggregate(errors)
 }

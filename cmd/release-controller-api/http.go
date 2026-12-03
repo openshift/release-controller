@@ -2589,14 +2589,14 @@ func (c *Controller) apiReleaseConfig(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 
-	displayConfig := false
+	displayConfig := jobType == "" && (len(release.Config.Verify) > 0 || len(release.Config.VerifyByMinor) > 0)
 	periodicJobs := make(map[string]releasecontroller.ReleasePeriodic)
 	verificationJobs := make(map[string]releasecontroller.ReleaseVerification)
 
 	if jobType == "periodic" {
 		maps.Copy(periodicJobs, release.Config.Periodic)
-	} else {
-	Loop:
+	} else if jobType != "" {
+		// The stream-level filters list shared verification jobs. Overlays need a payload tag.
 		for name, verify := range release.Config.Verify {
 			switch jobType {
 			case "informing":
@@ -2611,9 +2611,6 @@ func (c *Controller) apiReleaseConfig(w http.ResponseWriter, req *http.Request) 
 				if verify.Disabled {
 					verificationJobs[name] = verify
 				}
-			case "":
-				displayConfig = true
-				break Loop
 			default:
 				http.Error(w, "error: jobType must be one of '', 'informing', 'blocking', 'disabled' or 'periodic'", http.StatusBadRequest)
 				return

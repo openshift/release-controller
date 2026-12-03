@@ -165,6 +165,11 @@ type ReleaseConfig struct {
 	// rejected.
 	Verify map[string]ReleaseVerification `json:"verify"`
 
+	// VerifyByMinor overlays verification jobs for Stable payloads by the major.minor
+	// of their destination tag. A job here replaces a shared or inherited job with
+	// the same name.
+	VerifyByMinor map[string]map[string]ReleaseVerification `json:"verifyByMinor,omitempty"`
+
 	// Periodic is a map of short names to verification steps that run based on a cron
 	// or interval timer.
 	Periodic map[string]ReleasePeriodic `json:"periodic"`

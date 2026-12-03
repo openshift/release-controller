@@ -1,14 +1,170 @@
 package releasecontroller
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+	lru "github.com/hashicorp/golang-lru"
 	imagev1 "github.com/openshift/api/image/v1"
+	imagelisters "github.com/openshift/client-go/image/listers/image/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 )
+
+func TestGetVerificationJobsByMinor(t *testing.T) {
+	const namespace = "test"
+	const artSuffix = "-art"
+	shared := map[string]ReleaseVerification{
+		"smoke": {ProwJob: &ProwJobVerification{Name: "shared-smoke"}},
+		"patch-upgrade": {
+			Upgrade: true, UpgradeFrom: ReleaseUpgradeFromPreviousPatch,
+			ProwJob: &ProwJobVerification{Name: "shared-patch"},
+		},
+	}
+	major := ReleaseVerification{
+		Upgrade: true,
+		UpgradeFromRelease: &UpgradeRelease{Prerelease: &UpgradePrerelease{
+			VersionBounds: UpgradeVersionBounds{Lower: "6.99.0", Upper: "7.0.0"},
+		}},
+		ProwJob: &ProwJobVerification{Name: "major-test"},
+	}
+	previousMinor := ReleaseVerification{
+		Optional: true, Upgrade: true, UpgradeFrom: ReleaseUpgradeFromPreviousMinor,
+		ProwJob: &ProwJobVerification{Name: "previous-minor-test"},
+	}
+	minorSmoke := ReleaseVerification{Optional: true, ProwJob: &ProwJobVerification{Name: "minor-smoke"}}
+	config := ReleaseConfig{
+		Name:   "test-stable",
+		As:     ReleaseConfigModeStable,
+		Verify: shared,
+		VerifyByMinor: map[string]map[string]ReleaseVerification{
+			"7.10": {"major-upgrade": major},
+			"7.11": {"major-upgrade": major, "minor-upgrade": previousMinor, "smoke": minorSmoke},
+			"7.12": {"minor-upgrade": previousMinor},
+		},
+	}
+
+	parsedCache, err := lru.New(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawConfig, err := json.Marshal(map[string]any{
+		"name": config.Name, "as": config.As, "verify": config.Verify, "verifyByMinor": config.VerifyByMinor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseReleaseConfig(string(rawConfig), parsedCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	if err := indexer.Add(&imagev1.ImageStream{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "integration"}}); err != nil {
+		t.Fatal(err)
+	}
+	artSmoke := ReleaseVerification{ProwJob: &ProwJobVerification{Name: "art-smoke"}}
+	artMajor := ReleaseVerification{Upgrade: true, ProwJob: &ProwJobVerification{Name: "art-major"}}
+	for _, minor := range []string{"7.10", "7.11", "7.12", "7.13"} {
+		jobs := map[string]ReleaseVerification{
+			"art-smoke":     artSmoke,
+			"art-optional":  {Optional: true, ProwJob: &ProwJobVerification{Name: "art-optional"}},
+			"art-aggregate": {ProwJob: &ProwJobVerification{Name: "art-aggregate"}, AggregatedProwJob: &AggregatedProwJobVerification{}},
+			"art-analysis":  {ProwJob: &ProwJobVerification{Name: "art-analysis"}, MultiJobAnalysis: true},
+			"smoke":         {ProwJob: &ProwJobVerification{Name: "art-shared-collision"}},
+		}
+		if minor == "7.10" || minor == "7.11" {
+			jobs["major-upgrade"] = artMajor
+		}
+		annotation, err := json.Marshal(map[string]any{"name": "test-art-" + minor, "to": "integration", "verify": jobs})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream := &imagev1.ImageStream{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: minor + artSuffix, Namespace: namespace,
+				Annotations: map[string]string{ReleaseAnnotationConfig: string(annotation)},
+			},
+			Status: imagev1.ImageStreamStatus{
+				PublicDockerImageRepository: "registry.example.com/test/art",
+				Tags:                        []imagev1.NamedTagEventList{{Tag: "latest"}},
+			},
+		}
+		if err := indexer.Add(stream); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lister := &MultiImageStreamLister{Listers: map[string]imagelisters.ImageStreamNamespaceLister{
+		namespace: imagelisters.NewImageStreamLister(indexer).ImageStreams(namespace),
+	}}
+	artSmoke.Optional = true
+	artMajor.Optional = true
+
+	for _, tc := range []struct {
+		name     string
+		tag      string
+		mode     string
+		suffix   string
+		omit     bool
+		wantJobs map[string]ReleaseVerification
+		wantErr  string
+	}{
+		{name: "first minor RC without ART", tag: "7.10.0-rc.1", wantJobs: map[string]ReleaseVerification{"major-upgrade": major}},
+		{name: "first minor GA replaces inherited major", tag: "7.10.0", suffix: artSuffix, wantJobs: map[string]ReleaseVerification{"major-upgrade": major, "art-smoke": artSmoke}},
+		{name: "next minor patch has both upgrade jobs", tag: "7.11.4", suffix: artSuffix, wantJobs: map[string]ReleaseVerification{"major-upgrade": major, "minor-upgrade": previousMinor, "smoke": minorSmoke, "art-smoke": artSmoke}},
+		{name: "next minor replaces shared job without ART", tag: "7.11.6", wantJobs: map[string]ReleaseVerification{"major-upgrade": major, "minor-upgrade": previousMinor, "smoke": minorSmoke}},
+		{name: "subsequent minor has only the minor overlay", tag: "7.12.0-rc.2", suffix: artSuffix, wantJobs: map[string]ReleaseVerification{"minor-upgrade": previousMinor, "art-smoke": artSmoke}},
+		{name: "unmatched minor still inherits ART jobs", tag: "7.13.0", suffix: artSuffix, wantJobs: map[string]ReleaseVerification{"art-smoke": artSmoke}},
+		{name: "same minor in a different major", tag: "8.10.0"},
+		{name: "partial version", tag: "7.10", suffix: artSuffix, wantJobs: map[string]ReleaseVerification{"major-upgrade": artMajor, "art-smoke": artSmoke}},
+		{name: "invalid tag", tag: "7.10.invalid"},
+		{name: "integration stream", tag: "7.10.0", mode: "Integration", suffix: artSuffix},
+		{name: "layered stream", tag: "7.10.0", mode: ReleaseConfigModeLayered, suffix: artSuffix},
+		{name: "omitted overlay with ART", tag: "7.10.0-rc.1", suffix: artSuffix, omit: true, wantJobs: map[string]ReleaseVerification{"major-upgrade": artMajor, "art-smoke": artSmoke}},
+		{name: "omitted overlay without ART", tag: "7.10.0-rc.1", omit: true},
+		{name: "invalid tag still errors with ART", tag: "7.10.invalid", suffix: artSuffix, wantErr: "failed to get full stable verification jobs"},
+		{name: "matching overlay still requires configured ART stream", tag: "7.10.0", suffix: "-missing", wantErr: "failed to get imagestream test/7.10-missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			releaseConfig := *parsed
+			if tc.mode != "" {
+				releaseConfig.As = tc.mode
+			}
+			if tc.omit {
+				releaseConfig.VerifyByMinor = nil
+			}
+			release := &Release{Config: &releaseConfig, Target: &imagev1.ImageStream{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}}}
+			got, err := GetVerificationJobs(parsedCache, nil, lister, release, &imagev1.TagReference{Name: tc.tag}, tc.suffix)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || got != nil {
+					t.Fatalf("GetVerificationJobs() = %v, %v, want no jobs and error containing %q", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := maps.Clone(shared)
+			maps.Copy(want, tc.wantJobs)
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("verification jobs differ (-want +got):\n%s", diff)
+			}
+		})
+	}
+
+	cached, err := ParseReleaseConfig(string(rawConfig), parsedCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(config, *cached); diff != "" {
+		t.Errorf("cached config changed (-want +got):\n%s", diff)
+	}
+}
 
 func TestSortedReleaseTags(t *testing.T) {
 	tags := []imagev1.TagReference{

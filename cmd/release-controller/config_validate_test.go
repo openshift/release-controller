@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
@@ -9,6 +12,58 @@ import (
 	"gopkg.in/yaml.v2"
 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 )
+
+func TestValidateReleaseConfigsVerifyByMinor(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		mode    string
+		minor   string
+		jobs    string
+		wantErr string
+	}{
+		{name: "valid overlay", jobs: `"e2e": {"prowJob":{"name":"minor-e2e"}, "upgrade":true, "upgradeFrom":"PreviousMinor"}`},
+		{name: "non-Stable mode", mode: "Layered", wantErr: "only supported for Stable releases"},
+		{name: "patch key", minor: "7.10.0", wantErr: "canonical major.minor version"},
+		{name: "leading zero in key", minor: "7.010", wantErr: "canonical major.minor version"},
+		{name: "version range key", minor: ">=7.10", wantErr: "canonical major.minor version"},
+		{name: "empty job name", jobs: `"": {}`, wantErr: "verify config has no name"},
+		{name: "empty Prow job name", jobs: `"e2e": {"prowJob":{}}`, wantErr: "prow job for e2e has no name"},
+		{name: "invalid environment variable", jobs: `"e2e": {"layeredImageEnvVar":"INVALID ENV"}`, wantErr: "invalid layeredImageEnvVar"},
+		{name: "invalid upgrade source", jobs: `"e2e": {"upgradeFrom":"PreviousMajor"}`, wantErr: "invalid upgradeFrom"},
+		{name: "unknown field", jobs: `"e2e": {"unexpected":true}`, wantErr: `unknown field "unexpected"`},
+		{name: "blocking async", jobs: `"e2e": {"async":true}`, wantErr: "has async set but is not optional"},
+		{name: "async with retries", jobs: `"e2e": {"async":true, "optional":true, "maxRetries":1}`, wantErr: "has async set with maxRetries > 0"},
+		{name: "conflicting upgrade sources", jobs: `"e2e": {"upgradeFrom":"PreviousMinor", "upgradeFromRelease":{}}`, wantErr: "cannot have both upgradeFrom and upgradeFromRelease set"},
+		{name: "approval qualifier", jobs: `"e2e": {"qualifiers":{"test":{"approval":true}}}`, wantErr: "must not specify approval"},
+		{name: "optional aggregate", jobs: `"e2e": {"optional":true, "aggregatedProwJob":{}}`, wantErr: "cannot be both optional and an aggregatedProwJob"},
+		{name: "job name conflicts with retry suffix", jobs: `"e2e-1": {}`, wantErr: "must not end with a dash followed by a number"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode, minor := tc.mode, tc.minor
+			if mode == "" {
+				mode = "Stable"
+			}
+			if minor == "" {
+				minor = "7.10"
+			}
+			raw := fmt.Sprintf(`{"name":"test", "as":%q, "verify":{"e2e":{"prowJob":{"name":"shared-e2e"}}}, "verifyByMinor":{%q:{%s}}}`, mode, minor, tc.jobs)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "release.json"), []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := validateReleaseConfigs(dir)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("validateReleaseConfigs() = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
 
 func TestVerifyPeriodicFields(t *testing.T) {
 	testCases := []struct {

@@ -174,23 +174,11 @@ func ParseReleaseConfig(data string, configCache *lru.Cache) (*ReleaseConfig, er
 	default:
 		return nil, fmt.Errorf("release has an invalid changelogGeneration: %s", cfg.ChangelogGeneration)
 	}
-	for name, verify := range cfg.Verify {
-		if len(name) == 0 {
-			return nil, fmt.Errorf("verify config has no name")
-		}
-		if !isValidEnvVarName(verify.LayeredImageEnvVar) {
-			return nil, fmt.Errorf("verify config %s has an invalid layeredImageEnvVar: %s", name, verify.LayeredImageEnvVar)
-		}
-		switch verify.UpgradeFrom {
-		case ReleaseUpgradeFromPreviousMinor, ReleaseUpgradeFromPreviousPatch, ReleaseUpgradeFromPrevious, "":
-		default:
-			return nil, fmt.Errorf("verify config %s has an invalid upgradeFrom: %s", name, verify.UpgradeFrom)
-		}
-		if verify.ProwJob != nil {
-			if len(verify.ProwJob.Name) == 0 {
-				return nil, fmt.Errorf("prow job for %s has no name", name)
-			}
-		}
+	if err := validateVerificationJobs(cfg.Verify); err != nil {
+		return nil, err
+	}
+	if err := ValidateVerifyByMinor(cfg); err != nil {
+		return nil, err
 	}
 	for name, periodic := range cfg.Periodic {
 		if !isValidEnvVarName(periodic.LayeredImageEnvVar) {
@@ -230,6 +218,44 @@ func ParseReleaseConfig(data string, configCache *lru.Cache) (*ReleaseConfig, er
 		configCache.Add(data, copied)
 	}
 	return cfg, nil
+}
+
+// ValidateVerifyByMinor checks that the overlay applies to a Stable stream and
+// uses canonical major.minor keys and valid verification job definitions.
+func ValidateVerifyByMinor(config *ReleaseConfig) error {
+	if len(config.VerifyByMinor) > 0 && config.As != ReleaseConfigModeStable {
+		return fmt.Errorf("verifyByMinor is only supported for Stable releases")
+	}
+	for minor, jobs := range config.VerifyByMinor {
+		version, err := semver.Parse(minor + ".0")
+		if err != nil || SemverToMajorMinor(version) != minor {
+			return fmt.Errorf("verifyByMinor key %q must be a canonical major.minor version", minor)
+		}
+		if err := validateVerificationJobs(jobs); err != nil {
+			return fmt.Errorf("verifyByMinor[%q]: %w", minor, err)
+		}
+	}
+	return nil
+}
+
+func validateVerificationJobs(jobs map[string]ReleaseVerification) error {
+	for name, verify := range jobs {
+		if len(name) == 0 {
+			return fmt.Errorf("verify config has no name")
+		}
+		if !isValidEnvVarName(verify.LayeredImageEnvVar) {
+			return fmt.Errorf("verify config %s has an invalid layeredImageEnvVar: %s", name, verify.LayeredImageEnvVar)
+		}
+		switch verify.UpgradeFrom {
+		case ReleaseUpgradeFromPreviousMinor, ReleaseUpgradeFromPreviousPatch, ReleaseUpgradeFromPrevious, "":
+		default:
+			return fmt.Errorf("verify config %s has an invalid upgradeFrom: %s", name, verify.UpgradeFrom)
+		}
+		if verify.ProwJob != nil && len(verify.ProwJob.Name) == 0 {
+			return fmt.Errorf("prow job for %s has no name", name)
+		}
+	}
+	return nil
 }
 
 func ReleaseGenerationFromObject(name string, annotations map[string]string) (int64, bool) {
@@ -671,16 +697,30 @@ func GetImageInfo(releaseInfo ReleaseInfo, architecture, pullSpec string) (*imag
 }
 
 func GetVerificationJobs(rcCache *lru.Cache, eventRecorder record.EventRecorder, lister *MultiImageStreamLister, release *Release, releaseTag *imagev1.TagReference, artSuffix string) (map[string]ReleaseVerification, error) {
-	if release.Config.As != ReleaseConfigModeStable || artSuffix == "" {
-		return release.Config.Verify, nil
+	config := release.Config
+	if config.As != ReleaseConfigModeStable {
+		return config.Verify, nil
+	}
+	var overrides map[string]ReleaseVerification
+	if len(config.VerifyByMinor) > 0 && releaseTag != nil {
+		if version, err := semver.Parse(releaseTag.Name); err == nil {
+			overrides = config.VerifyByMinor[SemverToMajorMinor(version)]
+		}
+	}
+	if artSuffix == "" && len(overrides) == 0 {
+		return config.Verify, nil
 	}
 	jobs := make(map[string]ReleaseVerification)
-	maps.Copy(jobs, release.Config.Verify)
+	maps.Copy(jobs, config.Verify)
+	maps.Copy(jobs, overrides)
+	if artSuffix == "" {
+		return jobs, nil
+	}
 	version, err := SemverParseTolerant(releaseTag.Name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get full stable verification jobs: %w", err)
 	}
-	isName := fmt.Sprintf("%d.%d%s", version.Major, version.Minor, artSuffix)
+	isName := SemverToMajorMinor(version) + artSuffix
 	klog.V(7).Infof("Getting imagestream %s/%s", release.Target.Namespace, isName)
 	isLister := lister.ImageStreams(release.Target.Namespace)
 	if isLister == nil {

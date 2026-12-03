@@ -1,11 +1,62 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/blang/semver"
+	"github.com/gorilla/mux"
+	imagev1 "github.com/openshift/api/image/v1"
+	imagelisters "github.com/openshift/client-go/image/listers/image/v1"
+	releasepayloadlister "github.com/openshift/release-controller/pkg/client/listers/release/v1alpha1"
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/cache"
 )
+
+func TestAPIReleaseConfigWithOnlyMinorVerification(t *testing.T) {
+	const namespace = "test"
+	const name = "test-stable"
+	const raw = `{"name":"test-stable","as":"Stable","verifyByMinor":{"7.10":{"e2e":{"prowJob":{"name":"minor-e2e"}}}}}`
+	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	stream := &imagev1.ImageStream{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace, Name: name,
+			Annotations: map[string]string{releasecontroller.ReleaseAnnotationConfig: raw},
+		},
+		Status: imagev1.ImageStreamStatus{
+			PublicDockerImageRepository: "registry.example.com/test/stable",
+			Tags:                        []imagev1.NamedTagEventList{{Tag: "7.10.0"}},
+		},
+	}
+	if err := indexer.Add(stream); err != nil {
+		t.Fatal(err)
+	}
+	controller := &Controller{
+		releaseLister: &releasecontroller.MultiImageStreamLister{Listers: map[string]imagelisters.ImageStreamNamespaceLister{
+			namespace: imagelisters.NewImageStreamLister(indexer).ImageStreams(namespace),
+		}},
+		releasePayloadLister: releasepayloadlister.NewReleasePayloadLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, nil)),
+	}
+	request := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/api/v1/releasestream/test-stable/config", nil), map[string]string{"release": name})
+	response := httptest.NewRecorder()
+	controller.apiReleaseConfig(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("config status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var config struct {
+		VerifyByMinor map[string]map[string]releasecontroller.ReleaseVerification `json:"verifyByMinor"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &config); err != nil {
+		t.Fatal(err)
+	}
+	job := config.VerifyByMinor["7.10"]["e2e"].ProwJob
+	if job == nil || job.Name != "minor-e2e" {
+		t.Errorf("expected overlay job in config response, got %s", response.Body.String())
+	}
+}
 
 var reference4Stable = releasecontroller.StableRelease{
 	Versions: []releasecontroller.SemanticVersion{{
