@@ -53,6 +53,8 @@ upgrade-source resolution when scheduling the job.
 The stream-level config API includes `verifyByMinor` in the complete config
 response. Its job-type filters for verification jobs list the shared `verify`
 definitions. Payload verification uses the destination tag to select jobs.
+The controller records the selected jobs when it creates the ReleasePayload.
+Configure the overlay before creating payloads that should use it.
 
 ## Building and testing
 

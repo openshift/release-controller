@@ -6,10 +6,39 @@ import (
 
 	imagev1 "github.com/openshift/api/image/v1"
 	"github.com/openshift/release-controller/pkg/apis/release/v1alpha1"
+	"github.com/openshift/release-controller/pkg/client/clientset/versioned/fake"
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
 	"github.com/openshift/release-controller/pkg/releasequalifiers"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+func TestEnsureReleasePayloadUsesVerifyByMinor(t *testing.T) {
+	config, err := releasecontroller.ParseReleaseConfig(`{
+		"name":"test-stable",
+		"as":"Stable",
+		"verify":{"smoke":{"prowJob":{"name":"shared-smoke"}}},
+		"verifyByMinor":{"7.10":{
+			"smoke":{"optional":true,"prowJob":{"name":"minor-smoke"}},
+			"minor-only":{"prowJob":{"name":"minor-e2e"}}
+		}}
+	}`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := &imagev1.ImageStream{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "stable"}}
+	stable := &releasecontroller.Release{Source: stream, Target: stream, Config: config}
+	controller := &Controller{releasePayloadClient: fake.NewSimpleClientset().ReleaseV1alpha1()}
+	payload, err := controller.ensureReleasePayload(stable, &imagev1.TagReference{Name: "7.10.0-rc.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verification := payload.Spec.PayloadVerificationConfig
+	wantBlocking := []v1alpha1.CIConfiguration{{CIConfigurationName: "minor-only", CIConfigurationJobName: "minor-e2e"}}
+	wantInforming := []v1alpha1.CIConfiguration{{CIConfigurationName: "smoke", CIConfigurationJobName: "minor-smoke"}}
+	if !reflect.DeepEqual(verification.BlockingJobs, wantBlocking) || !reflect.DeepEqual(verification.InformingJobs, wantInforming) {
+		t.Errorf("expected overlay-only blocking job and informing replacement, got %#v", verification)
+	}
+}
 
 var (
 	release = &releasecontroller.Release{

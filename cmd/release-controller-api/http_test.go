@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/blang/semver"
 	"github.com/gorilla/mux"
 	imagev1 "github.com/openshift/api/image/v1"
 	imagelisters "github.com/openshift/client-go/image/listers/image/v1"
+	"github.com/openshift/release-controller/pkg/apis/release/v1alpha1"
 	releasepayloadlister "github.com/openshift/release-controller/pkg/client/listers/release/v1alpha1"
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,7 +22,8 @@ import (
 func TestAPIReleaseConfigWithOnlyMinorVerification(t *testing.T) {
 	const namespace = "test"
 	const name = "test-stable"
-	const raw = `{"name":"test-stable","as":"Stable","verifyByMinor":{"7.10":{"e2e":{"prowJob":{"name":"minor-e2e"}}}}}`
+	const tagName = "7.10.0"
+	const raw = `{"name":"test-stable","as":"Stable","verifyByMinor":{"7.10":{"minor-only":{"prowJob":{"name":"minor-e2e"}}}}}`
 	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	stream := &imagev1.ImageStream{
 		ObjectMeta: metav1.ObjectMeta{
@@ -28,17 +32,27 @@ func TestAPIReleaseConfigWithOnlyMinorVerification(t *testing.T) {
 		},
 		Status: imagev1.ImageStreamStatus{
 			PublicDockerImageRepository: "registry.example.com/test/stable",
-			Tags:                        []imagev1.NamedTagEventList{{Tag: "7.10.0"}},
+			Tags:                        []imagev1.NamedTagEventList{{Tag: tagName}},
 		},
 	}
 	if err := indexer.Add(stream); err != nil {
+		t.Fatal(err)
+	}
+	payloadIndexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	if err := payloadIndexer.Add(&v1alpha1.ReleasePayload{
+		ObjectMeta: metav1.ObjectMeta{Name: tagName, Namespace: namespace},
+		Status: v1alpha1.ReleasePayloadStatus{
+			BlockingJobResults: []v1alpha1.JobStatus{{CIConfigurationName: "minor-only", AggregateState: v1alpha1.JobStatePending}},
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	controller := &Controller{
 		releaseLister: &releasecontroller.MultiImageStreamLister{Listers: map[string]imagelisters.ImageStreamNamespaceLister{
 			namespace: imagelisters.NewImageStreamLister(indexer).ImageStreams(namespace),
 		}},
-		releasePayloadLister: releasepayloadlister.NewReleasePayloadLister(cache.NewIndexer(cache.MetaNamespaceKeyFunc, nil)),
+		releasePayloadNamespace: namespace,
+		releasePayloadLister:    releasepayloadlister.NewReleasePayloadLister(payloadIndexer),
 	}
 	request := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/api/v1/releasestream/test-stable/config", nil), map[string]string{"release": name})
 	response := httptest.NewRecorder()
@@ -52,9 +66,30 @@ func TestAPIReleaseConfigWithOnlyMinorVerification(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &config); err != nil {
 		t.Fatal(err)
 	}
-	job := config.VerifyByMinor["7.10"]["e2e"].ProwJob
+	job := config.VerifyByMinor["7.10"]["minor-only"].ProwJob
 	if job == nil || job.Name != "minor-e2e" {
 		t.Errorf("expected overlay job in config response, got %s", response.Body.String())
+	}
+
+	for _, jobType := range []string{"blocking", "informing", "disabled"} {
+		t.Run(jobType, func(t *testing.T) {
+			request := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/api/v1/releasestream/test-stable/config?jobType="+jobType, nil), map[string]string{"release": name})
+			response := httptest.NewRecorder()
+			controller.apiReleaseConfig(response, request)
+			if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "{}" {
+				t.Errorf("filtered config status = %d, body = %s, want an empty shared job map", response.Code, response.Body.String())
+			}
+		})
+	}
+
+	release, ok, err := controller.releaseDefinition(stream, nil)
+	if err != nil || !ok {
+		t.Fatalf("releaseDefinition() = %v, %v, %v", release, ok, err)
+	}
+	var report bytes.Buffer
+	controller.renderVerifyLinks(&report, imagev1.TagReference{Name: tagName}, release)
+	if !strings.Contains(report.String(), "Blocking jobs") || !strings.Contains(report.String(), "minor-only") {
+		t.Errorf("expected overlay job in payload report, got %s", report.String())
 	}
 }
 

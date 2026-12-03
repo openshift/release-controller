@@ -164,6 +164,13 @@ func TestGetVerificationJobsByMinor(t *testing.T) {
 	if diff := cmp.Diff(config, *cached); diff != "" {
 		t.Errorf("cached config changed (-want +got):\n%s", diff)
 	}
+
+	jobs, err := GetVerificationJobs(nil, nil, nil, &Release{Config: &ReleaseConfig{
+		As: ReleaseConfigModeStable, VerifyByMinor: config.VerifyByMinor,
+	}}, nil, "")
+	if jobs != nil || err != nil {
+		t.Errorf("GetVerificationJobs() with no shared jobs, tag or ART = %v, %v, want nil, nil", jobs, err)
+	}
 }
 
 func TestSortedReleaseTags(t *testing.T) {
