@@ -174,6 +174,7 @@ func TestGetPRsSkipsUpstreamOrganizations(t *testing.T) {
 			{Object: &jira.RemoteLinkObject{URL: "https://github.com/red-hat-storage/ocs-operator/pull/2"}},
 			{Object: &jira.RemoteLinkObject{URL: "https://github.com/openshift-kni/sriov-dp-admission-controller/pull/3"}},
 			{Object: &jira.RemoteLinkObject{URL: "https://github.com/quay/quay/pull/4"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/OpenShift/cluster-kube-controller-manager-operator/pull/5"}},
 		},
 	}
 	jiraClient := &fakejira.FakeClient{
@@ -193,6 +194,7 @@ func TestGetPRsSkipsUpstreamOrganizations(t *testing.T) {
 			{org: "red-hat-storage", repo: "ocs-operator", prNum: 2},
 			{org: "openshift-kni", repo: "sriov-dp-admission-controller", prNum: 3},
 			{org: "quay", repo: "quay", prNum: 4},
+			{org: "OpenShift", repo: "cluster-kube-controller-manager-operator", prNum: 5},
 		},
 	}
 	if !reflect.DeepEqual(jiraPRs, expected) {

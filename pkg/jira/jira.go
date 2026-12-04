@@ -56,7 +56,12 @@ type pr struct {
 }
 
 func isManagedGitHubOrg(org string) bool {
-	return slices.Contains([]string{"openshift", "openshift-eng", "osac-project", "red-hat-storage", "openshift-kni", "quay"}, org)
+	for _, managedOrg := range []string{"openshift", "openshift-eng", "osac-project", "red-hat-storage", "openshift-kni", "quay"} {
+		if strings.EqualFold(org, managedOrg) {
+			return true
+		}
+	}
+	return false
 }
 
 func issueTargetReleaseCheck(issue *jiraBaseClient.Issue, tagRelease string, tagName string) (bool, error) {
