@@ -284,7 +284,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 
 			// Deduplicate: Jira may list the same PR in multiple remote
 			// links for a single child bug.  Skip if we already refreshed.
-			prKey := fmt.Sprintf("%s/%s#%d", org, repo, num)
+			prKey := fmt.Sprintf("%s/%s#%d", strings.ToLower(org), strings.ToLower(repo), num)
 			if refreshed.Has(prKey) {
 				continue
 			}

@@ -1452,6 +1452,7 @@ func TestRefreshChildPRs(t *testing.T) {
 				"OCPBUGS-200": {
 					childRemoteLink("https://github.com/openshift/installer/pull/42"),
 					childRemoteLink("https://github.com/openshift/installer/pull/42/files"),
+					childRemoteLink("https://github.com/OpenShift/Installer/pull/42"),
 				},
 			},
 			ghLabels:       []string{"openshift/installer#42:jira/invalid-bug"},
