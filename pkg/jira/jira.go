@@ -300,6 +300,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 			prObj, err := c.ghClient.GetPullRequest(org, repo, num)
 			if err != nil {
 				klog.Warningf("Failed to get PR state for %s/%s#%d: %v", org, repo, num, err)
+				refreshed.Delete(prKey)
 				continue
 			}
 			if prObj.State != github.PullRequestStateOpen {
@@ -310,6 +311,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 			labels, err := c.ghClient.GetIssueLabels(org, repo, num)
 			if err != nil {
 				klog.Warningf("Failed to get labels for PR %s/%s#%d: %v", org, repo, num, err)
+				refreshed.Delete(prKey)
 				continue
 			}
 			if !hasLabel(labels, "jira/invalid-bug") {

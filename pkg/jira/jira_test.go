@@ -41,7 +41,9 @@ type expectedResult struct {
 }
 
 type fakeGHClient struct {
-	GetIssueLabelsError error
+	GetIssueLabelsError  error
+	GetPullRequestError  error
+	GetPullRequestErrors int
 	*fakegithub.FakeClient
 }
 
@@ -50,6 +52,14 @@ func (f fakeGHClient) GetIssueLabels(owner, repo string, number int) ([]github.L
 		return nil, f.GetIssueLabelsError
 	}
 	return f.FakeClient.GetIssueLabels(owner, repo, number)
+}
+
+func (f *fakeGHClient) GetPullRequest(owner, repo string, number int) (*github.PullRequest, error) {
+	if f.GetPullRequestErrors > 0 {
+		f.GetPullRequestErrors--
+		return nil, f.GetPullRequestError
+	}
+	return f.FakeClient.GetPullRequest(owner, repo, number)
 }
 
 // TestCommentOnPR tests the commentOnPR method.
@@ -1276,7 +1286,10 @@ func TestRefreshChildPRs(t *testing.T) {
 			childLinks: map[string][]jira.RemoteLink{
 				"OCPBUGS-200": {childRemoteLink("https://github.com/openshift/installer/pull/42")},
 			},
-			ghLabels:       []string{"openshift/installer#42:jira/invalid-bug"},
+			ghLabels: []string{
+				"openshift/installer#42:jira/invalid-bug",
+				"OpenShift/Installer#42:jira/invalid-bug",
+			},
 			prs:            map[int]*github.PullRequest{42: openPR(42)},
 			expectComments: map[int][]string{42: {"/jira refresh"}},
 		},
@@ -1501,6 +1514,44 @@ func TestRefreshChildPRs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRefreshChildPRsRetriesCaseVariantAfterTransientFailure(t *testing.T) {
+	parentIssue := &jira.Issue{
+		Key: "OCPBUGS-100",
+		Fields: &jira.IssueFields{
+			IssueLinks: []*jira.IssueLink{{
+				Type:         jira.IssueLinkType{Name: "Blocks"},
+				OutwardIssue: &jira.Issue{Key: "OCPBUGS-200"},
+			}},
+		},
+	}
+	childLinks := map[string][]jira.RemoteLink{
+		"OCPBUGS-200": {
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/openshift/installer/pull/42"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/OpenShift/Installer/pull/42"}},
+		},
+	}
+	jiraClient := &fakejira.FakeClient{
+		Issues:        []*jira.Issue{parentIssue, {Key: "OCPBUGS-200"}},
+		ExistingLinks: childLinks,
+	}
+	upstreamGH := &fakegithub.FakeClient{
+		IssueLabelsExisting: []string{"OpenShift/Installer#42:jira/invalid-bug"},
+		IssueComments:       make(map[int][]github.IssueComment),
+		PullRequests:        map[int]*github.PullRequest{42: {Number: 42, State: github.PullRequestStateOpen}},
+	}
+	gh := &fakeGHClient{
+		GetPullRequestError:  errors.New("transient GitHub read failure"),
+		GetPullRequestErrors: 1,
+		FakeClient:           upstreamGH,
+	}
+
+	NewVerifier(jiraClient, gh, &plugins.Configuration{}).refreshChildPRs(parentIssue)
+
+	if len(upstreamGH.IssueComments[42]) != 1 {
+		t.Fatalf("expected case-variant link to be retried and receive one comment, got %d", len(upstreamGH.IssueComments[42]))
 	}
 }
 
