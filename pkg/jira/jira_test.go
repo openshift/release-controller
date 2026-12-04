@@ -163,6 +163,54 @@ func TestGetPRS(t *testing.T) {
 	}
 }
 
+func TestGetPRsSkipsUpstreamOrganizations(t *testing.T) {
+	issue := jira.Issue{ID: "OCPBUGS-126131"}
+	remoteLinks := map[string][]jira.RemoteLink{
+		"OCPBUGS-126131": {
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/grpc/grpc-go/pull/9365"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/openshift/route-controller-manager/pull/116"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/openshift-eng/ci-tools/pull/55"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/osac-project/ocp-service-accounts/pull/1"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/red-hat-storage/ocs-operator/pull/2"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/openshift-kni/sriov-dp-admission-controller/pull/3"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/quay/quay/pull/4"}},
+		},
+	}
+	jiraClient := &fakejira.FakeClient{
+		Issues:        []*jira.Issue{&issue},
+		ExistingLinks: remoteLinks,
+	}
+
+	jiraPRs, errs := getPRs([]string{"OCPBUGS-126131"}, jiraClient)
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors: %s", errs)
+	}
+	expected := map[string][]pr{
+		"OCPBUGS-126131": {
+			{org: "openshift", repo: "route-controller-manager", prNum: 116},
+			{org: "openshift-eng", repo: "ci-tools", prNum: 55},
+			{org: "osac-project", repo: "ocp-service-accounts", prNum: 1},
+			{org: "red-hat-storage", repo: "ocs-operator", prNum: 2},
+			{org: "openshift-kni", repo: "sriov-dp-admission-controller", prNum: 3},
+			{org: "quay", repo: "quay", prNum: 4},
+		},
+	}
+	if !reflect.DeepEqual(jiraPRs, expected) {
+		t.Fatalf("unexpected PRs: expected %v, got %v", expected, jiraPRs)
+	}
+
+	remoteLinks["OCPBUGS-126131"] = []jira.RemoteLink{
+		{Object: &jira.RemoteLinkObject{URL: "https://github.com/grpc/grpc-go/pull/9365"}},
+	}
+	jiraPRs, errs = getPRs([]string{"OCPBUGS-126131"}, jiraClient)
+	if len(errs) != 0 {
+		t.Fatalf("unexpected errors for upstream-only links: %s", errs)
+	}
+	if len(jiraPRs) != 0 {
+		t.Fatalf("expected no PRs for upstream-only links, got %v", jiraPRs)
+	}
+}
+
 func TestIssueTargetReleaseCheck(t *testing.T) {
 	issueJSON := "{\n \"id\":\"0000\",\n\"key\":\"OCPBUGS-0000\",\n\"fields\":{\n \"customfield_10855\": [\n{\n\"name\": \"4.11.Z\"\n}\n]\n}\n}"
 

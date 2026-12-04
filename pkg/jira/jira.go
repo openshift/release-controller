@@ -55,6 +55,10 @@ type pr struct {
 	prNum int
 }
 
+func isManagedGitHubOrg(org string) bool {
+	return slices.Contains([]string{"openshift", "openshift-eng", "osac-project", "red-hat-storage", "openshift-kni", "quay"}, org)
+}
+
 func issueTargetReleaseCheck(issue *jiraBaseClient.Issue, tagRelease string, tagName string) (bool, error) {
 	targetVersion, err := helpers.GetIssueTargetVersion(issue)
 	if err != nil {
@@ -281,8 +285,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 			}
 			refreshed.Insert(prKey)
 
-			// Only process PRs in openshift and openshift-eng organisations.
-			if org != "openshift" && org != "openshift-eng" {
+			if !isManagedGitHubOrg(org) {
 				klog.V(4).Infof("Skipping PR %s/%s#%d for child %s: org not in allowlist", org, repo, num, childKey)
 				continue
 			}
@@ -573,6 +576,10 @@ func getPRs(input []string, jiraClient jira.Client) (map[string][]pr, []error) {
 				org, repo, num, err := PullFromIdentifier(extBug.Object.URL)
 				if err != nil {
 					klog.Warningf("failed to parse PR details from the identifier")
+					continue
+				}
+				if !isManagedGitHubOrg(org) {
+					klog.V(4).Infof("Skipping PR %s/%s#%d for issue %s: org not in allowlist", org, repo, num, jiraID)
 					continue
 				}
 				if existingPRs, ok := jiraPRs[jiraID]; ok {
