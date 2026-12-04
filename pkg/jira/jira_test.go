@@ -44,6 +44,8 @@ type fakeGHClient struct {
 	GetIssueLabelsError  error
 	GetPullRequestError  error
 	GetPullRequestErrors int
+	CreateCommentError   error
+	CreateCommentErrors  int
 	*fakegithub.FakeClient
 }
 
@@ -60,6 +62,14 @@ func (f *fakeGHClient) GetPullRequest(owner, repo string, number int) (*github.P
 		return nil, f.GetPullRequestError
 	}
 	return f.FakeClient.GetPullRequest(owner, repo, number)
+}
+
+func (f *fakeGHClient) CreateComment(owner, repo string, number int, comment string) error {
+	if f.CreateCommentErrors > 0 {
+		f.CreateCommentErrors--
+		return f.CreateCommentError
+	}
+	return f.FakeClient.CreateComment(owner, repo, number, comment)
 }
 
 // TestCommentOnPR tests the commentOnPR method.
@@ -1546,6 +1556,47 @@ func TestRefreshChildPRsRetriesCaseVariantAfterTransientFailure(t *testing.T) {
 		GetPullRequestError:  errors.New("transient GitHub read failure"),
 		GetPullRequestErrors: 1,
 		FakeClient:           upstreamGH,
+	}
+
+	NewVerifier(jiraClient, gh, &plugins.Configuration{}).refreshChildPRs(parentIssue)
+
+	if len(upstreamGH.IssueComments[42]) != 1 {
+		t.Fatalf("expected case-variant link to be retried and receive one comment, got %d", len(upstreamGH.IssueComments[42]))
+	}
+}
+
+func TestRefreshChildPRsRetriesCaseVariantAfterCommentFailure(t *testing.T) {
+	parentIssue := &jira.Issue{
+		Key: "OCPBUGS-100",
+		Fields: &jira.IssueFields{
+			IssueLinks: []*jira.IssueLink{{
+				Type:         jira.IssueLinkType{Name: "Blocks"},
+				OutwardIssue: &jira.Issue{Key: "OCPBUGS-200"},
+			}},
+		},
+	}
+	childLinks := map[string][]jira.RemoteLink{
+		"OCPBUGS-200": {
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/OpenShift/Installer/pull/42"}},
+			{Object: &jira.RemoteLinkObject{URL: "https://github.com/openshift/installer/pull/42"}},
+		},
+	}
+	jiraClient := &fakejira.FakeClient{
+		Issues:        []*jira.Issue{parentIssue, {Key: "OCPBUGS-200"}},
+		ExistingLinks: childLinks,
+	}
+	upstreamGH := &fakegithub.FakeClient{
+		IssueLabelsExisting: []string{
+			"OpenShift/Installer#42:jira/invalid-bug",
+			"openshift/installer#42:jira/invalid-bug",
+		},
+		IssueComments: make(map[int][]github.IssueComment),
+		PullRequests:  map[int]*github.PullRequest{42: {Number: 42, State: github.PullRequestStateOpen}},
+	}
+	gh := &fakeGHClient{
+		CreateCommentError:  errors.New("transient GitHub write failure"),
+		CreateCommentErrors: 1,
+		FakeClient:          upstreamGH,
 	}
 
 	NewVerifier(jiraClient, gh, &plugins.Configuration{}).refreshChildPRs(parentIssue)

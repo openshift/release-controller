@@ -321,6 +321,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 
 			if err := c.ghClient.CreateComment(org, repo, num, "/jira refresh"); err != nil {
 				klog.Warningf("Failed to comment /jira refresh on PR %s/%s#%d: %v", org, repo, num, err)
+				refreshed.Delete(prKey)
 				continue
 			}
 			klog.Infof("Posted /jira refresh on PR %s/%s#%d for child %s", org, repo, num, childKey)
