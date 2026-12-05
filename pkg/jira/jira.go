@@ -55,6 +55,15 @@ type pr struct {
 	prNum int
 }
 
+func isManagedGitHubOrg(org string) bool {
+	for _, managedOrg := range []string{"openshift", "openshift-eng", "osac-project", "red-hat-storage", "openshift-kni", "quay"} {
+		if strings.EqualFold(org, managedOrg) {
+			return true
+		}
+	}
+	return false
+}
+
 func issueTargetReleaseCheck(issue *jiraBaseClient.Issue, tagRelease string, tagName string) (bool, error) {
 	targetVersion, err := helpers.GetIssueTargetVersion(issue)
 	if err != nil {
@@ -275,14 +284,13 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 
 			// Deduplicate: Jira may list the same PR in multiple remote
 			// links for a single child bug.  Skip if we already refreshed.
-			prKey := fmt.Sprintf("%s/%s#%d", org, repo, num)
+			prKey := fmt.Sprintf("%s/%s#%d", strings.ToLower(org), strings.ToLower(repo), num)
 			if refreshed.Has(prKey) {
 				continue
 			}
 			refreshed.Insert(prKey)
 
-			// Only process PRs in openshift and openshift-eng organisations.
-			if org != "openshift" && org != "openshift-eng" {
+			if !isManagedGitHubOrg(org) {
 				klog.V(4).Infof("Skipping PR %s/%s#%d for child %s: org not in allowlist", org, repo, num, childKey)
 				continue
 			}
@@ -292,6 +300,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 			prObj, err := c.ghClient.GetPullRequest(org, repo, num)
 			if err != nil {
 				klog.Warningf("Failed to get PR state for %s/%s#%d: %v", org, repo, num, err)
+				refreshed.Delete(prKey)
 				continue
 			}
 			if prObj.State != github.PullRequestStateOpen {
@@ -302,6 +311,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 			labels, err := c.ghClient.GetIssueLabels(org, repo, num)
 			if err != nil {
 				klog.Warningf("Failed to get labels for PR %s/%s#%d: %v", org, repo, num, err)
+				refreshed.Delete(prKey)
 				continue
 			}
 			if !hasLabel(labels, "jira/invalid-bug") {
@@ -311,6 +321,7 @@ func (c *Verifier) refreshChildPRs(issue *jiraBaseClient.Issue) {
 
 			if err := c.ghClient.CreateComment(org, repo, num, "/jira refresh"); err != nil {
 				klog.Warningf("Failed to comment /jira refresh on PR %s/%s#%d: %v", org, repo, num, err)
+				refreshed.Delete(prKey)
 				continue
 			}
 			klog.Infof("Posted /jira refresh on PR %s/%s#%d for child %s", org, repo, num, childKey)
@@ -573,6 +584,10 @@ func getPRs(input []string, jiraClient jira.Client) (map[string][]pr, []error) {
 				org, repo, num, err := PullFromIdentifier(extBug.Object.URL)
 				if err != nil {
 					klog.Warningf("failed to parse PR details from the identifier")
+					continue
+				}
+				if !isManagedGitHubOrg(org) {
+					klog.V(4).Infof("Skipping PR %s/%s#%d for issue %s: org not in allowlist", org, repo, num, jiraID)
 					continue
 				}
 				if existingPRs, ok := jiraPRs[jiraID]; ok {
