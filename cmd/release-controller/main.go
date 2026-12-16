@@ -19,8 +19,6 @@ import (
 
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
 
-	_ "net/http/pprof" // until openshift/library-go#309 merges
-
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -48,7 +46,6 @@ import (
 
 	imageclientset "github.com/openshift/client-go/image/clientset/versioned"
 	imageinformers "github.com/openshift/client-go/image/informers/externalversions"
-	"github.com/openshift/library-go/pkg/serviceability"
 	prowconfig "sigs.k8s.io/prow/pkg/config"
 	"sigs.k8s.io/prow/pkg/flagutil"
 	"sigs.k8s.io/prow/pkg/interrupts"
@@ -126,8 +123,6 @@ var (
 )
 
 func main() {
-	serviceability.StartProfiler()
-	defer serviceability.Profile(os.Getenv("OPENSHIFT_PROFILE")).Stop()
 	// prow registers this on init
 	interrupts.OnInterrupt(func() { os.Exit(0) })
 
@@ -475,10 +470,11 @@ func (o *options) Run() error {
 	c.LimitSources(o.LimitSources...)
 
 	if len(o.ListenAddr) > 0 {
-		http.DefaultServeMux.Handle("/metrics", promhttp.Handler())
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", promhttp.Handler())
 		go func() {
 			klog.Infof("Listening on %s for metrics", o.ListenAddr)
-			if err := http.ListenAndServe(o.ListenAddr, nil); err != nil {
+			if err := (&http.Server{Addr: o.ListenAddr, Handler: mux}).ListenAndServe(); err != nil {
 				klog.Exitf("Server exited: %v", err)
 			}
 		}()

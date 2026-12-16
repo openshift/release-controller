@@ -18,8 +18,6 @@ import (
 	"golang.org/x/text/language"
 	"sigs.k8s.io/prow/pkg/jira"
 
-	_ "net/http/pprof" // until openshift/library-go#309 merges
-
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/spf13/cobra"
 	"gopkg.in/fsnotify.v1"
@@ -39,7 +37,6 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 
-	"github.com/openshift/library-go/pkg/serviceability"
 	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
 	"sigs.k8s.io/prow/pkg/flagutil"
 	"sigs.k8s.io/prow/pkg/interrupts"
@@ -74,8 +71,6 @@ type options struct {
 }
 
 func main() {
-	serviceability.StartProfiler()
-	defer serviceability.Profile(os.Getenv("OPENSHIFT_PROFILE")).Stop()
 	// prow registers this on init
 	interrupts.OnInterrupt(func() { os.Exit(0) })
 
@@ -329,13 +324,15 @@ func (o *options) Run() error {
 	// read the graph
 	go releasecontroller.SyncGraphToSecret(graph, false, releasesClient.CoreV1().Secrets(releaseNamespace), releaseNamespace, "release-upgrade-graph", stopCh)
 
-	http.DefaultServeMux.Handle("/metrics", promhttp.Handler())
-	http.DefaultServeMux.HandleFunc("/graph", c.graphHandler)
-	http.DefaultServeMux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {})
-	http.DefaultServeMux.Handle("/", c.userInterfaceHandler())
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	mux.HandleFunc("/graph", c.graphHandler)
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {})
+	mux.Handle("/", c.userInterfaceHandler())
 	klog.Infof("Listening on port %s for UI and metrics", strconv.Itoa(o.ListenPort))
 	interrupts.ListenAndServe(&http.Server{
-		Addr: ":" + strconv.Itoa(o.ListenPort),
+		Addr:    ":" + strconv.Itoa(o.ListenPort),
+		Handler: mux,
 	}, time.Second*10)
 	// report that this release-controller-api is ready while http server is responding
 	health.ServeReady(func() bool {
