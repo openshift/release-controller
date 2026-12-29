@@ -235,6 +235,11 @@ func main() {
 }
 
 func (o *options) Run() error {
+	// Kill and reap leftover processes from completed oc commands so that
+	// orphaned processes cannot accumulate as zombies under this process;
+	// see StartProcessGroupSweeper.
+	releasecontroller.StartProcessGroupSweeper()
+
 	// report liveness on default prow health port 8081
 	health := pjutil.NewHealthOnPort(flagutil.DefaultHealthPort)
 	if o.validateConfigs != "" {

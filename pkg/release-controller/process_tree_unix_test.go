@@ -41,11 +41,11 @@ func waitForGroupGone(t *testing.T, pgid int) {
 func TestProcessGroupSweepReapsOrphanedGrandchildren(t *testing.T) {
 	becomeSubreaper(t)
 
-	cmd := newProcessGroupCommand(context.Background(), "sh", "-c", "sleep 300 & sleep 300 & exit 0")
+	cmd := NewProcessGroupCommand(context.Background(), "sh", "-c", "sleep 300 & sleep 300 & exit 0")
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	armProcessGroupCleanup(cmd)
+	ArmProcessGroupCleanup(cmd)
 	pgid := cmd.Process.Pid
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("wait: %v", err)
@@ -64,11 +64,11 @@ func TestProcessGroupCancelKillsGrandchildren(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	cmd := newProcessGroupCommand(ctx, "sh", "-c", "sleep 300 & sleep 300")
+	cmd := NewProcessGroupCommand(ctx, "sh", "-c", "sleep 300 & sleep 300")
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	armProcessGroupCleanup(cmd)
+	ArmProcessGroupCleanup(cmd)
 	pgid := cmd.Process.Pid
 	// Depending on whether the process wait or the context watcher wins
 	// the race, Wait reports either the context error or the process's

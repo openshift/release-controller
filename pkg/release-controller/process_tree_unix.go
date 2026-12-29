@@ -18,16 +18,16 @@ const (
 	// Wait (and the HTTP handler behind it) blocked forever.
 	ocCommandWaitDelay = 30 * time.Second
 
-	// ocCommandDefaultTimeout bounds oc invocations whose caller does not
+	// OcCommandDefaultTimeout bounds oc invocations whose caller does not
 	// set any deadline, so a hung oc process cannot hold pod resources
 	// (pids cgroup budget, memory) forever.
-	ocCommandDefaultTimeout = 15 * time.Minute
+	OcCommandDefaultTimeout = 15 * time.Minute
 
-	// changelogCommandTimeout bounds oc changelog and bug list generation,
+	// ChangelogCommandTimeout bounds oc changelog and bug list generation,
 	// which fetches every component repository. It mirrors the 900s
 	// timeout the oc-prepare init container uses for the same operation
 	// when pre-populating the git cache.
-	changelogCommandTimeout = 15 * time.Minute
+	ChangelogCommandTimeout = 15 * time.Minute
 
 	// sweepInterval is how often the sweeper checks pending process
 	// groups for leftover processes.
@@ -45,18 +45,18 @@ const (
 // groups are empty.
 var pendingSweeps sync.Map // map[int]time.Time: pgid -> time queued
 
-// newProcessGroupCommand prepares a subprocess that runs in its own
+// NewProcessGroupCommand prepares a subprocess that runs in its own
 // process group so that the whole child tree (the command itself plus
 // any processes it spawns, e.g. git processes spawned by oc) can be
 // signalled, killed and reaped as a unit.
-func newProcessGroupCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+func NewProcessGroupCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = ocCommandWaitDelay
 	return cmd
 }
 
-// armProcessGroupCleanup ensures no process left behind in cmd's process
+// ArmProcessGroupCleanup ensures no process left behind in cmd's process
 // group can escape:
 //
 //   - when the command's context is done, the whole group is killed
@@ -65,7 +65,7 @@ func newProcessGroupCommand(ctx context.Context, name string, args ...string) *e
 //     background sweeper, which kills and reaps orphaned members.
 //
 // It must be called after a successful Start, before Wait.
-func armProcessGroupCleanup(cmd *exec.Cmd) {
+func ArmProcessGroupCleanup(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}

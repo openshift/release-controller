@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -102,9 +102,21 @@ func (c *Controller) syncAuditTag(releaseName string) error {
 	}
 
 	if image == "local" {
-		out, err := exec.Command("oc", "adm", "release", "info", "--verify", record.Location).CombinedOutput()
-		if err != nil {
-			failureMsg := fmt.Sprintf("Unable to verify release:\n%s", strings.TrimSpace(string(out)))
+		ctx, cancel := context.WithTimeout(context.Background(), releasecontroller.OcCommandDefaultTimeout)
+		defer cancel()
+		cmd := releasecontroller.NewProcessGroupCommand(ctx, "oc", "adm", "release", "info", "--verify", record.Location)
+		out := &bytes.Buffer{}
+		cmd.Stdout = out
+		cmd.Stderr = out
+		if err := cmd.Start(); err != nil {
+			failureMsg := fmt.Sprintf("Unable to verify release:\n%s", strings.TrimSpace(err.Error()))
+			klog.V(4).Infof("Release verification command failed: %s: %s", record.Location, failureMsg)
+			c.auditTracker.SetFailure(record.Name, failureMsg)
+			return nil
+		}
+		releasecontroller.ArmProcessGroupCleanup(cmd)
+		if err := cmd.Wait(); err != nil {
+			failureMsg := fmt.Sprintf("Unable to verify release:\n%s", strings.TrimSpace(out.String()))
 			klog.V(4).Infof("Release verification command failed: %s: %s", record.Location, failureMsg)
 			c.auditTracker.SetFailure(record.Name, failureMsg)
 			return nil

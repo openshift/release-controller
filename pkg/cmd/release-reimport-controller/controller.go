@@ -1,9 +1,9 @@
 package release_reimport_controller
 
 import (
+	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -78,13 +78,22 @@ func (c *ImageReimportController) sync() {
 						commandSlice = append(commandSlice, "--dry-run")
 					}
 					commandSlice = append(commandSlice, fmt.Sprintf("is/%s:%s", stream.Name, tag.Tag))
-					cmd := exec.Command("oc", commandSlice...)
-					out, err := cmd.CombinedOutput()
+					ctx, cancel := context.WithTimeout(context.Background(), releasecontroller.OcCommandDefaultTimeout)
+					cmd := releasecontroller.NewProcessGroupCommand(ctx, "oc", commandSlice...)
+					out := &bytes.Buffer{}
+					cmd.Stdout = out
+					cmd.Stderr = out
+					err := cmd.Start()
+					if err == nil {
+						releasecontroller.ArmProcessGroupCleanup(cmd)
+						err = cmd.Wait()
+					}
+					cancel()
 					if err != nil {
-						klog.Errorf("Failed to run `%s`: %v: %v", cmd.String(), err, string(out))
+						klog.Errorf("Failed to run `%s`: %v: %v", cmd.String(), err, out.String())
 						continue
 					}
-					klog.V(4).Infof("Output of `%s`: %s", cmd.String(), string(out))
+					klog.V(4).Infof("Output of `%s`: %s", cmd.String(), out.String())
 				}
 			}
 		}
