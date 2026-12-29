@@ -137,6 +137,11 @@ func main() {
 }
 
 func (o *options) Run() error {
+	// Kill and reap leftover processes from completed oc commands so that
+	// orphaned git processes cannot accumulate as zombies under this
+	// process; see StartProcessGroupSweeper.
+	releasecontroller.StartProcessGroupSweeper()
+
 	// report liveness on default prow health port 8081
 	health := pjutil.NewHealthOnPort(flagutil.DefaultHealthPort)
 	tagParts := strings.Split(o.ToolsImageStreamTag, ":")

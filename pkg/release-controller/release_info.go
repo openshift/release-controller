@@ -431,7 +431,13 @@ func ocCmdCtx(ctx context.Context, dir string, args ...string) ([]byte, []byte, 
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, ocPath, args...)
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, ocCommandDefaultTimeout)
+		defer cancel()
+	}
+
+	cmd := newProcessGroupCommand(ctx, ocPath, args...)
 	klog.V(4).Infof("Running oc command: %s", cmd.String())
 
 	out, errOut := &bytes.Buffer{}, &bytes.Buffer{}
@@ -443,7 +449,12 @@ func ocCmdCtx(ctx context.Context, dir string, args ...string) ([]byte, []byte, 
 		cmd.Dir = dir
 	}
 
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("could not run oc command: %v", err)
+	}
+	armProcessGroupCleanup(cmd)
+
+	if err := cmd.Wait(); err != nil {
 		klog.V(4).Infof("Failed oc command: %v\n$ %s\n%s\n%s", err, cmd.String(), errOut.String(), out.String())
 		msg := errOut.String()
 		if len(msg) == 0 {
@@ -492,12 +503,22 @@ func (r *ExecReleaseInfo) ChangeLog(from, to string, isJson bool) (string, error
 	if isJson {
 		args = append(args, "--output=json")
 	}
-	cmd := exec.Command(oc, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), changelogCommandTimeout)
+	defer cancel()
+	cmd := newProcessGroupCommand(ctx, oc, args...)
 	klog.V(4).Infof("Running changelog command: %s", cmd.String())
 	cmd.Stdout = out
 	cmd.Stdin = nil
 	cmd.Stderr = errOut
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("could not generate a changelog: %v", err)
+	}
+	armProcessGroupCleanup(cmd)
+	if err := cmd.Wait(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			klog.V(4).Infof("Changelog command timed out after %v:\n$ %s\n%s", changelogCommandTimeout, cmd.String(), errOut.String())
+			return "", fmt.Errorf("changelog command timed out after %v", changelogCommandTimeout)
+		}
 		msg := errOut.String()
 		if len(msg) == 0 {
 			msg = err.Error()
@@ -537,12 +558,21 @@ func (r *ExecReleaseInfo) Bugs(from, to string) ([]BugDetails, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to find `oc` executable: %w", err)
 	}
-	cmd := exec.Command(oc, "adm", "release", "info", "--bugs=/tmp/git/", "--output=json", "--skip-bug-check", from, to)
+	ctx, cancel := context.WithTimeout(context.Background(), changelogCommandTimeout)
+	defer cancel()
+	cmd := newProcessGroupCommand(ctx, oc, "adm", "release", "info", "--bugs=/tmp/git/", "--output=json", "--skip-bug-check", from, to)
 	cmd.Stdout = out
 	cmd.Stdin = nil
 	cmd.Stderr = errOut
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("could not generate a bug list: %v", err)
+	}
+	armProcessGroupCleanup(cmd)
+	if err := cmd.Wait(); err != nil {
 		klog.V(4).Infof("Failed to generate bug list: %v\n$ %s\n%s\n%s", err, cmd.String(), errOut.String(), out.String())
+		if ctx.Err() == context.DeadlineExceeded {
+			return []BugDetails{}, fmt.Errorf("bug list command timed out after %v", changelogCommandTimeout)
+		}
 		msg := errOut.String()
 		if len(msg) == 0 {
 			msg = err.Error()
@@ -847,12 +877,21 @@ func (r *ExecReleaseInfo) ImageInfo(image, architecture string) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("failed to find `oc` executable: %w", err)
 	}
-	cmd := exec.Command(oc, "image", "info", "--filter-by-os", fmt.Sprintf("linux/%s", architecture), "-o", "json", image)
+	ctx, cancel := context.WithTimeout(context.Background(), ocCommandDefaultTimeout)
+	defer cancel()
+	cmd := newProcessGroupCommand(ctx, oc, "image", "info", "--filter-by-os", fmt.Sprintf("linux/%s", architecture), "-o", "json", image)
 	cmd.Stdout = out
 	cmd.Stdin = nil
 	cmd.Stderr = errOut
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("could not get image info for %s: %v", image, err)
+	}
+	armProcessGroupCleanup(cmd)
+	if err := cmd.Wait(); err != nil {
 		klog.V(4).Infof("Failed to get image info for %s: %v\n$ %s\n%s\n%s", image, err, cmd.String(), errOut.String(), out.String())
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("image info command timed out after %v", ocCommandDefaultTimeout)
+		}
 		msg := errOut.String()
 		if len(msg) == 0 {
 			msg = err.Error()
