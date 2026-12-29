@@ -3,12 +3,15 @@ package main
 import (
 	"os"
 
+	"github.com/openshift/release-controller/internal/pid1"
 	releasereimportcontroller "github.com/openshift/release-controller/pkg/cmd/release-reimport-controller"
 	"github.com/spf13/cobra"
 	"k8s.io/component-base/cli"
 )
 
 func main() {
+	pid1.ReexecIfNeeded()
+
 	command := NewReleaseReimportControllerCommand()
 	code := cli.Run(command)
 	os.Exit(code)

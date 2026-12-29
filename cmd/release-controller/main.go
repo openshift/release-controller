@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openshift/release-controller/internal/pid1"
 	releasepayloadclient "github.com/openshift/release-controller/pkg/client/clientset/versioned"
 	releasepayloadinformers "github.com/openshift/release-controller/pkg/client/informers/externalversions"
 	"github.com/openshift/release-controller/pkg/jira"
@@ -123,6 +124,8 @@ var (
 )
 
 func main() {
+	pid1.ReexecIfNeeded()
+
 	// prow registers this on init
 	interrupts.OnInterrupt(func() { os.Exit(0) })
 
@@ -235,11 +238,6 @@ func main() {
 }
 
 func (o *options) Run() error {
-	// Kill and reap leftover processes from completed oc commands so that
-	// orphaned processes cannot accumulate as zombies under this process;
-	// see StartProcessGroupSweeper.
-	releasecontroller.StartProcessGroupSweeper()
-
 	// report liveness on default prow health port 8081
 	health := pjutil.NewHealthOnPort(flagutil.DefaultHealthPort)
 	if o.validateConfigs != "" {

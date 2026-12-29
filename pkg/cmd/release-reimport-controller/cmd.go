@@ -8,7 +8,6 @@ import (
 
 	imageclientset "github.com/openshift/client-go/image/clientset/versioned"
 	"github.com/openshift/library-go/pkg/controller/controllercmd"
-	releasecontroller "github.com/openshift/release-controller/pkg/release-controller"
 	"github.com/openshift/release-controller/pkg/version"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -68,11 +67,6 @@ func (o *Options) Validate(ctx context.Context) error {
 }
 
 func (o *Options) Run(ctx context.Context) error {
-	// Kill and reap leftover processes from completed oc commands so that
-	// orphaned processes cannot accumulate as zombies under this process;
-	// see StartProcessGroupSweeper.
-	releasecontroller.StartProcessGroupSweeper()
-
 	inClusterConfig := o.controllerContext.KubeConfig
 
 	releasesCfg, err := resolveKubeconfig(o.ReleasesKubeconfig, inClusterConfig)
